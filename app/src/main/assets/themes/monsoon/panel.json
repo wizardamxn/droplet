@@ -1,0 +1,27 @@
+{
+  "title": "Notifications",
+  "items": [
+    "controls",
+    "brightness",
+    "volume",
+    "music",
+    "notifications"
+  ],
+  "controls": [
+    "wifi",
+    "bluetooth",
+    "torch",
+    "sound",
+    "rotate",
+    "location",
+    "saver",
+    "settings"
+  ],
+  "onColor": "#CE680E",
+  "corners": [
+    [44, 34, 30, 40, 38, 28, 26, 38],
+    [28, 40, 46, 30, 30, 38, 40, 28],
+    [40, 28, 28, 40, 46, 32, 32, 40],
+    [32, 38, 42, 28, 28, 42, 44, 30]
+  ]
+}

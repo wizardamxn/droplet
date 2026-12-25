@@ -1,0 +1,79 @@
+{
+  "width": 390,
+  "height": 870,
+  "items": [
+    {
+      "type": "clock",
+      "x": 24,
+      "y": 152,
+      "size": 104,
+      "weight": 200,
+      "spacing": -0.067
+    },
+    {
+      "type": "date",
+      "x": 28,
+      "y": 188,
+      "size": 17,
+      "weight": 500,
+      "format": "EEEE, d MMMM"
+    },
+    {
+      "type": "battery",
+      "x": 28,
+      "y": 214,
+      "size": 14,
+      "weight": 500
+    },
+    {
+      "type": "icons",
+      "x": 18,
+      "y": 345,
+      "width": 354,
+      "columns": 4,
+      "rowHeight": 113,
+      "labels": true,
+      "apps": [
+        { "app": "gallery", "color": "rose", "label": "Gallery" },
+        { "app": "clock", "color": "slate", "label": "Clock" },
+        { "app": "calendar", "color": "amber", "label": "Calendar" },
+        { "app": "weather", "color": "blue", "label": "Weather" },
+        { "app": "music", "color": "plum", "label": "Music" },
+        { "app": "maps", "color": "teal", "label": "Maps" },
+        { "app": "notes", "color": "amber", "label": "Notes" },
+        { "app": "files", "color": "blue", "label": "Files" },
+        { "app": "mail", "color": "rose", "label": "Mail" },
+        { "app": "browser", "color": "teal", "label": "Browser" },
+        { "app": "calculator", "color": "plum", "label": "Calculator" },
+        { "app": "settings", "color": "slate", "label": "Settings" }
+      ]
+    },
+    {
+      "type": "pool",
+      "y": 742,
+      "bump": 50,
+      "bumpX": 195,
+      "bumpWidth": 40
+    },
+    {
+      "type": "search",
+      "x": 195,
+      "y": 720,
+      "size": 18
+    },
+    {
+      "type": "icons",
+      "x": 18,
+      "y": 803,
+      "width": 354,
+      "columns": 4,
+      "labels": false,
+      "apps": [
+        { "app": "phone", "color": "teal", "label": "Phone" },
+        { "app": "messages", "color": "blue", "label": "Messages" },
+        { "app": "contacts", "color": "amber", "label": "Contacts" },
+        { "app": "camera", "color": "rose", "label": "Camera" }
+      ]
+    }
+  ]
+}

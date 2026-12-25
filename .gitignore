@@ -1,0 +1,15 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+
+# Signing keys and built apps
+*.jks
+*.keystore
+*.apk
+
+# Made by the theme kit
+kit/platform-tools/
+kit/platform-tools.zip
+kit/result.txt

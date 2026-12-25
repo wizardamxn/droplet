@@ -1,0 +1,23 @@
+{
+  "name": "Daylight",
+  "glass": {
+    "merge": 24,
+    "bend": 44,
+    "blur": 1.2,
+    "rainbow": 0.3,
+    "tint": 0.16,
+    "edge": 24
+  },
+  "droplet": {
+    "radius": 33
+  },
+  "text": {
+    "color": "#FFFFFF",
+    "shadow": "#C02A1446"
+  },
+  "panel": "#731B1440",
+  "font": "figtree.ttf",
+  "colors": {
+    "clear": "#5470C8"
+  }
+}

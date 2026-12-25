@@ -1,0 +1,100 @@
+package dev.droplet.launcher
+
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.net.Uri
+import android.os.Binder
+import android.os.Bundle
+
+/**
+ * Hands requests such as "wifi-on" to a small script that a computer started on this phone.
+ *
+ * Some phones refuse to let any app switch Wi-Fi, but a script started over USB debugging may do it.
+ * The script asks for the next request and waits here until there is one, so it costs nothing while it waits.
+ */
+object SwitchHelper {
+
+    private class Wish(val word: String, val time: Long)
+
+    private val lock = Object()
+    private val wishes = ArrayDeque<Wish>()
+    private var turn = 0
+    private var waiting = false
+    private var seen = Long.MIN_VALUE / 2
+
+    /** The clock, in milliseconds. Tests replace it. */
+    var now: () -> Long = { System.nanoTime() / 1_000_000 }
+
+    /** True while the script waits for a request, or is just carrying one out. */
+    val ready: Boolean get() = synchronized(lock) { waiting || now() - seen < BUSY }
+
+    fun ask(word: String) = synchronized(lock) {
+        wishes.addLast(Wish(word, now()))
+        lock.notifyAll()
+    }
+
+    /** The script did not do what it was asked, so do not count on it until it shows up again. */
+    fun lost() = synchronized(lock) {
+        wishes.clear()
+        waiting = false
+        seen = Long.MIN_VALUE / 2
+    }
+
+    /** Waits for the next request, at most [most] milliseconds. Called by the script, never on the main thread. */
+    fun next(most: Long = PATIENCE): String = synchronized(lock) {
+        // Only the newest caller counts. An older one may belong to a script that is gone.
+        val mine = ++turn
+        lock.notifyAll()
+        waiting = true
+        seen = now()
+        val end = now() + most
+        while (true) {
+            if (mine != turn) return NONE
+            // Someone who pressed a switch long ago does not expect it to change now.
+            while (wishes.isNotEmpty() && now() - wishes.first().time > FRESH) wishes.removeFirst()
+            val wish = wishes.removeFirstOrNull()
+            val left = end - now()
+            if (wish != null || left <= 0) {
+                waiting = false
+                seen = now()
+                return wish?.word ?: NONE
+            }
+            lock.wait(left)
+        }
+        @Suppress("UNREACHABLE_CODE")
+        NONE
+    }
+
+    const val NONE = "none"
+    private const val PATIENCE = 10 * 60_000L
+    private const val FRESH = 5_000L
+    private const val BUSY = 6_000L
+}
+
+/** The door for [SwitchHelper]. It opens only for a computer connected over USB debugging, not for other apps. */
+class HelperProvider : ContentProvider() {
+
+    override fun onCreate() = true
+
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        val caller = Binder.getCallingUid()
+        if (caller != SHELL && caller != ROOT) throw SecurityException("Only a computer can use this")
+        return Bundle().apply {
+            when (method) {
+                "next" -> putString("wish", SwitchHelper.next())
+                "state" -> putString("helper", if (SwitchHelper.ready) "ready" else "away")
+            }
+        }
+    }
+
+    override fun query(uri: Uri, a: Array<String>?, b: String?, c: Array<String>?, d: String?) = null
+    override fun getType(uri: Uri) = null
+    override fun insert(uri: Uri, values: ContentValues?) = null
+    override fun delete(uri: Uri, a: String?, b: Array<String>?) = 0
+    override fun update(uri: Uri, values: ContentValues?, a: String?, b: Array<String>?) = 0
+
+    private companion object {
+        const val ROOT = 0
+        const val SHELL = 2000
+    }
+}

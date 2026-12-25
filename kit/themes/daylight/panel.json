@@ -1,0 +1,23 @@
+{
+  "title": "Notifications",
+  "items": [
+    "controls",
+    "brightness",
+    "volume",
+    "music",
+    "notifications"
+  ],
+  "controls": [
+    "wifi",
+    "bluetooth",
+    "torch",
+    "sound",
+    "rotate",
+    "location",
+    "saver",
+    "settings"
+  ],
+  "corners": [
+    [30, 30, 30, 30, 30, 30, 30, 30]
+  ]
+}
