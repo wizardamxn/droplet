@@ -21,6 +21,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.ln
 import kotlin.math.sin
 
 /** One home page: its droplets and their pictures. [look] tells whether a new version of it would be any different. */
@@ -33,6 +34,7 @@ class Stage(val theme: Theme, val pages: List<HomePage>)
 class GlassRenderer(
     private val density: Float,
     private val engineGlass: String,
+    private val engineLight: String,
     private val listener: Listener
 ) : GLSurfaceView.Renderer {
 
@@ -46,11 +48,18 @@ class GlassRenderer(
         fun onSlide(moving: Boolean)
 
         /** A small blurred copy of a new wallpaper, for the pages that open over the home screen. */
-        fun onBackdrop(picture: Bitmap)
+        /** The wallpaper has changed. [soft] is small and blurred, [sharp] is a half or a quarter as large as the screen. */
+        fun onBackdrop(soft: Bitmap, sharp: Bitmap)
     }
 
     /** 2 is full glass, 1 is lite, 0 is flat colour. */
     @Volatile var quality = 2
+
+    /** 0 is clearer glass than the theme's, 1 is the theme's own, 2 is more frosted. */
+    @Volatile var clarity = 1
+
+    /** The light on the glass. It can change in every frame. */
+    val light = Light()
 
     /** While true, asks the graphics chip how long each frame took. This does not slow it down. */
     @Volatile var timing = false
@@ -70,9 +79,10 @@ class GlassRenderer(
     private class Drawn {
         var icons = 0
 
-        /** The finished picture of the page, and how many of its [PARTS] strips are painted. */
+        /** What the page's glass is like at every point (see glass.glsl), and how many of the [PARTS] strips are painted. */
         var frame = 0
-        var texture = 0
+        var lens = 0
+        var over = 0
         var parts = 0
 
         /** The names and texts of the page, for while it moves. */
@@ -81,10 +91,42 @@ class GlassRenderer(
     }
 
     /** Everything on the graphics chip that belongs to one theme. */
-    private class Loaded(val stage: Stage, val glassSource: String) {
+    private class Loaded(val stage: Stage, val glassSource: String, val lightSource: String) {
         val glass = HashMap<Int, Glass>()
+        val lamps = HashMap<Int, Lamp>()
         val drawn = IdentityHashMap<HomePage, Drawn>()
         var wall = 0
+
+        /** A small blurred copy of the wallpaper, for the sheet with all apps. */
+        var soft = 0
+
+        /** Your picture as it is, while you try it as a wallpaper, and how it lies on [wall] right now. */
+        var photo = 0
+        var photoWide = 1
+        var photoHigh = 1
+        var look: WallLook? = null
+    }
+
+    /** A row of the list of apps that is on the graphics chip. */
+    private class RowDrawn(val number: Int, val look: String, val scene: Scene, var shelf: Shelf)
+
+    /**
+     * The rows of the list that are on screen, and a few more. Row 0 comes first, and after the last place the next row
+     * takes the first one again, so scrolling only ever paints the rows that come into view.
+     */
+    private class Ring(val theme: Theme, val width: Int, val rowHeight: Int, val size: Int) {
+        var frame = 0
+        var lens = 0
+        var over = 0
+        var front = 0
+        var icons = 0
+        val words: Bitmap = Bitmap.createBitmap(width, rowHeight, Bitmap.Config.ARGB_8888)
+        private val rows = arrayOfNulls<RowDrawn>(size)
+
+        // The finger asks for rows on another thread than the drawing.
+        @Synchronized operator fun get(number: Int): RowDrawn? = rows[number % size]?.takeIf { it.number == number }
+        @Synchronized fun put(row: RowDrawn) { rows[row.number % size] = row }
+        @Synchronized fun forget() = rows.fill(null)
     }
 
     val pager = Pager()
@@ -103,11 +145,27 @@ class GlassRenderer(
             field = value
             testTime = 0f
         }
+
+    /** Scrolls the list of all apps up and down without stopping, for the speed test. */
+    @Volatile var listTest = false
+        set(value) {
+            field = value
+            testTime = 0f
+        }
+    private var listTested = false
     private var testTime = 0f
+
+    private fun scrollTest(apps: Shelf, dt: Float) {
+        testTime += dt
+        sheet.top = (110 * density).toInt()
+        val end = apps.rows * ShelfBlock.rowPixels(apps, heightPx) + sheet.top - heightPx
+        sheet.scroll = (0.5f - 0.5f * cos(testTime * 1.3f)) * end.coerceAtLeast(0) / density
+        sheet.share = 1f
+        sheet.out = heightPx / density
+    }
     private val fronts = ConcurrentHashMap<HomePage, Bitmap>()
     private val fronted: MutableSet<HomePage> = Collections.newSetFromMap(ConcurrentHashMap())
     @Volatile private var guest: Pair<HomePage, Bitmap>? = null
-    private var slider: Slider? = null
 
     /** The texts of a page as a picture. Its row 0 is the top of the screen. */
     fun front(page: HomePage, picture: Bitmap) {
@@ -131,11 +189,21 @@ class GlassRenderer(
     @Volatile private var request: Request? = null
     private var loaded: Loaded? = null
     private var drawnQuality = -1
+    private var drawnClarity = -1
+
+    /** The page that was on screen in the frame before. */
+    private var shown: Scene? = null
     private var clocks = IntArray(0)
     private var clockNext = 0
     private var clockWaiting = 0
     private var buffer = 0
     private var array = 0
+
+    /** Rectangles of the screen, for the light. */
+    private var areaBuffer = 0
+    private var areaArray = 0
+    private var corners: FloatBuffer = floats(0)
+    private var plainWall = 0
     private var widthPx = 0
     private var heightPx = 0
     private var lastFrame = 0L
@@ -151,16 +219,61 @@ class GlassRenderer(
         skipped?.done?.invoke(null)
     }
 
+    // ---- for the page with all apps ----
+
+    /** What is on that page, and where the page is. */
+    @Volatile var shelf: Shelf? = null
+    val sheet = Sheet()
+    @Volatile private var ring: Ring? = null
+
+    /** The droplets of a row of that page, if they are ready. */
+    fun shelfRow(number: Int): Scene? = ring?.get(number)?.scene
+
+    /** Counts the pictures that page asked for, and the last one after which nothing moved any more. */
+    @Volatile private var asked = 0
+    @Volatile private var restedAt = 0
+
+    /** False while something still moves by itself, so another picture is needed. */
+    val rested: Boolean get() = restedAt == asked
+
+    /** Call before asking for a picture. */
+    fun expect() {
+        asked++
+    }
+
     private val waitingRoom = Any()
 
-    /** True while a theme is waiting for the next frame. */
-    val waiting: Boolean get() = request != null
+    /** True while a theme or another look of the wallpaper is waiting for the next frame. */
+    val waiting: Boolean get() = request != null || trial !== tried || copying != null
+
+    /** Gets the wallpaper as it is on screen, with the next picture. It is called on the drawing thread. */
+    @Volatile private var copying: ((Bitmap) -> Unit)? = null
+
+    fun copyWallpaper(then: (Bitmap) -> Unit) {
+        copying = then
+    }
+
+    /** While true, a theme with a picture of yours keeps the whole picture at hand, so [trial] can move it at once. */
+    @Volatile var trying = false
+
+    /** How the picture should lie from the next frame on, or null for the way the theme has it. */
+    @Volatile var trial: WallLook? = null
+    @Volatile private var tried: WallLook? = null
+
+    private fun tryLook(show: Loaded) {
+        val wish = trial
+        tried = wish
+        if (wish == null || show.photo == 0 || wish == show.look) return
+        show.look = wish
+        paintPhoto(show, show.stage.theme)
+    }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         // Anything made earlier is gone, so load the current theme again.
         val before = loaded
         loaded = null
-        slider = null
+        ring = null
+        photoProgram = 0
         fronts.clear()
         fronted.clear()
         widthPx = 0
@@ -186,6 +299,15 @@ class GlassRenderer(
             GLES30.glVertexAttribPointer(slot, size, GLES30.GL_FLOAT, false, stride, offset)
             offset += size * 4
         }
+        GLES30.glGenBuffers(1, ids, 0)
+        areaBuffer = ids[0]
+        GLES30.glGenVertexArrays(1, ids, 0)
+        areaArray = ids[0]
+        GLES30.glBindVertexArray(areaArray)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, areaBuffer)
+        GLES30.glEnableVertexAttribArray(0)
+        GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 0, 0)
+        plainWall = program("the wallpaper", AREA_VERTEX, PLAIN_FRAGMENT)
         listener.onGpu(GLES30.glGetString(GLES30.GL_RENDERER) ?: "Unknown GPU")
         startClocks()
     }
@@ -204,11 +326,13 @@ class GlassRenderer(
     /** Builds a requested theme next to the one on screen, and swaps them only if everything worked. */
     private fun answerRequest() {
         val r = synchronized(waitingRoom) { request.also { request = null } } ?: return
-        val fresh = Loaded(r.stage, r.stage.theme.glassSource ?: engineGlass)
+        val theme = r.stage.theme
+        val fresh = Loaded(r.stage, theme.glassSource?.takeIf { isNew(it) } ?: engineGlass, theme.lightSource ?: engineLight)
         val old = loaded
         try {
             // With the same glass as now there is nothing to compile.
             old?.takeIf { it.glassSource == fresh.glassSource }?.let { fresh.glass.putAll(it.glass) }
+            old?.takeIf { it.lightSource == fresh.lightSource }?.let { fresh.lamps.putAll(it.lamps) }
             compile(fresh, quality)
             // Pages that did not change keep their pictures.
             for (page in r.stage.pages) {
@@ -224,16 +348,22 @@ class GlassRenderer(
                     synchronized(from.scene) { synchronized(page.scene) { page.scene.continueFrom(from.scene) } }
                 }
             }
-            val same = old?.takeIf { sameWallpaper(it.stage.theme, r.stage.theme) }
-            fresh.wall = same?.wall ?: paintWallpaper(r.stage.theme)
-            val backdrop = if (same == null) readBackdrop(fresh.wall) else null
+            val same = old?.takeIf { sameWallpaper(it, r.stage.theme) }
+            if (same != null) fresh.wall = same.wall else paintWallpaper(fresh, r.stage.theme)
+            fresh.look = theme.wallpaperLook
+            // While a picture is being tried, only the wallpaper itself follows. The blurred copies do now.
+            val backdrop = if (same == null || same.photo != 0) readBackdrop(fresh.wall) else null
+            fresh.soft = if (backdrop != null) softCopy(backdrop) else same!!.soft
             drawn(fresh, r.stage.pages[pager.page.coerceAtMost(r.stage.pages.size - 1)])
-            backdrop?.let { listener.onBackdrop(it) }
+            // Glass on the home screen shows the wallpaper a little blurred, and so does glass on the pages.
+            backdrop?.let { listener.onBackdrop(it, readBack(fresh.wall, if (theme.glass.blur > 1.5f) 300 else 600)) }
         } catch (e: Exception) {
             old?.let {
                 fresh.glass.values.removeAll(it.glass.values)
+                fresh.lamps.values.removeAll(it.lamps.values)
                 fresh.drawn.values.removeAll(it.drawn.values)
                 if (fresh.wall == it.wall) fresh.wall = 0
+                if (fresh.soft == it.soft) fresh.soft = 0
             }
             release(fresh)
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
@@ -242,8 +372,10 @@ class GlassRenderer(
         }
         old?.let {
             it.glass.values.removeAll(fresh.glass.values)
+            it.lamps.values.removeAll(fresh.lamps.values)
             it.drawn.values.removeAll(fresh.drawn.values)
             if (it.wall == fresh.wall) it.wall = 0
+            if (it.soft == fresh.soft) it.soft = 0
             release(it)
         }
         loaded = fresh
@@ -256,22 +388,25 @@ class GlassRenderer(
 
     private fun release(old: Loaded) {
         for (g in old.glass.values) GLES30.glDeleteProgram(g.program)
+        for (l in old.lamps.values) GLES30.glDeleteProgram(l.program)
         old.glass.clear()
+        old.lamps.clear()
         for ((page, d) in old.drawn) {
             dropPictures(page, d)
             if (d.icons != 0) GLES30.glDeleteTextures(1, intArrayOf(d.icons), 0)
         }
         old.drawn.clear()
-        if (old.wall != 0) GLES30.glDeleteTextures(1, intArrayOf(old.wall), 0)
+        for (id in intArrayOf(old.wall, old.soft, old.photo)) if (id != 0) GLES30.glDeleteTextures(1, intArrayOf(id), 0)
     }
 
     private fun dropPictures(page: HomePage, d: Drawn) {
         fronted.remove(page)
         fronts.remove(page)
         if (d.frame != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(d.frame), 0)
-        for (id in intArrayOf(d.texture, d.front)) if (id != 0) GLES30.glDeleteTextures(1, intArrayOf(id), 0)
+        for (id in intArrayOf(d.lens, d.over, d.front)) if (id != 0) GLES30.glDeleteTextures(1, intArrayOf(id), 0)
         d.frame = 0
-        d.texture = 0
+        d.lens = 0
+        d.over = 0
         d.front = 0
         d.parts = 0
     }
@@ -285,14 +420,20 @@ class GlassRenderer(
     }
 
     override fun onDrawFrame(gl: GL10?) {
+        val turn = asked
         answerRequest()
         val now = System.nanoTime()
         val show = loaded
         if (show == null) {
             GLES30.glClearColor(0.047f, 0.188f, 0.22f, 1f)
             GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+            restedAt = turn
             listener.onIdle()
             return
+        }
+        copying?.let {
+            copying = null
+            it(readBack(show.wall, Int.MAX_VALUE))
         }
         val pages = show.stage.pages
         val here = pages[pager.page.coerceIn(pages.indices)]
@@ -314,16 +455,26 @@ class GlassRenderer(
                 quality = q
             }
         }
-        if (q != drawnQuality) {
+        val clear = clarity
+        if (q != drawnQuality || clear != drawnClarity) {
             drawnQuality = q
+            drawnClarity = clear
             for (d in show.drawn.values) d.parts = 0
+            ring?.forget()
         }
+        tryLook(show)
         val drawn = drawn(show, here)
         guest?.let { (page, picture) ->
             guest = null
             show.drawn[page]?.let { putGuest(it, picture) }
         }
+        // The water in the dock is on every page, so it goes on from where it is.
+        shown?.let { before -> if (before !== scene) synchronized(before) { synchronized(scene) { scene.takeWater(before) } } }
+        shown = scene
+        light.push(if (slideTest) 20f * sin(testTime * 2.6f) else if (pager.moving) pager.bend else 0f)
+        val lit = light.advance(dt * 1000f)
         synchronized(scene) {
+            scene.tip(light.sway)
             if (drawn.parts < PARTS) {
                 drawn.parts = PARTS
                 scene.repaintAll()
@@ -342,16 +493,32 @@ class GlassRenderer(
 
         val timed = timing && beginClock()
         // Update only the changed part of the saved picture.
-        if (tiles > 0) paintTiles(show, drawn, q, plain, tiles, box)
+        if (tiles > 0) paintTiles(show, drawn.frame, drawn.icons, q, plain, tiles, box)
 
-        val moves = slideTest || pager.advance(dt * 1000f)
+        val moves = slideTest || listTest || pager.advance(dt * 1000f)
         if (wasMoving && !moves) holding = true
         val sliding = moves || holding
-        if (sliding) {
+        val apps = shelf?.takeIf { it.theme === show.stage.theme }
+        if (listTest && apps != null) {
+            listTested = true
+            scrollTest(apps, dt)
+        } else if (listTested) {
+            // Nobody has pulled this page out, so it goes away as it came.
+            listTested = false
+            sheet.out = 0f
+            sheet.share = 0f
+            sheet.scroll = 0f
+        }
+        val covered = apps != null && sheet.out > 0f
+        var rowsMove = false
+        if (covered) {
+            share = 1f
+            rowsMove = cover(show, drawn, apps!!, dt, q)
+        } else if (sliding) {
             share = 1f
             slide(show, drawn, dt, q)
         } else {
-            copy(drawn)
+            shine(show, drawn, scene, q)
         }
         if (timed) endClock()
         readClocks()
@@ -362,9 +529,14 @@ class GlassRenderer(
         }
 
         listener.onFrame(scene, now, System.nanoTime() - now, share)
-        // With nothing else to do, paint the pages next to this one, a strip at a time.
-        val ahead = !stillMoving && !sliding && paintAhead(show, q)
-        busy = sliding || ahead
+        // With nothing else to do, paint what may come next, a little at a time.
+        val ahead = !stillMoving && !sliding && !rowsMove && if (covered) {
+            shelfAhead(show, apps!!, q)
+        } else {
+            paintAhead(show, q) || apps != null && shelfAhead(show, apps, q)
+        }
+        busy = sliding || ahead || lit || rowsMove
+        if (!stillMoving && !busy) restedAt = turn
         if (stillMoving || busy) {
             lastFrame = now
         } else {
@@ -373,25 +545,88 @@ class GlassRenderer(
         }
     }
 
-    /** Copies the finished picture of a page to the screen. */
-    private fun copy(from: Drawn) {
-        GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, from.frame)
-        GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, 0)
-        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-        GLES30.glBlitFramebuffer(
-            0, 0, widthPx, heightPx, 0, 0, widthPx, heightPx, GLES30.GL_COLOR_BUFFER_BIT, GLES30.GL_NEAREST
-        )
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+    /** Draws a page that is at rest: the wallpaper, bent and lit by what is saved about its glass. */
+    private fun shine(show: Loaded, page: Drawn, scene: Scene, q: Int) {
+        val lamp = show.lamps.getValue(q * MODES + STILL)
+        begin(lamp, show, page)
+        // A theme with a light of its own may change the bare wallpaper too, so it gets the whole screen.
+        if (show.lightSource !== engineLight) return finish()
+        val glass: Int
+        val plain: Int
+        synchronized(scene) {
+            place(scene.split(), scene.glassAreas + scene.plainAreas)
+            glass = scene.glassAreas * 6
+            plain = scene.plainAreas * 6
+        }
+        if (glass > 0) GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, glass)
+        if (plain > 0) {
+            GLES30.glUseProgram(plainWall)
+            GLES30.glUniform2f(GLES30.glGetUniformLocation(plainWall, "uSize"), widthPx / density, heightPx / density)
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(plainWall, "uWall"), 0)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, glass, plain)
+        }
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
     }
 
-    private fun paintTiles(show: Loaded, into: Drawn, q: Int, plain: Int, tiles: Int, box: IntArray) {
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, into.frame)
+    /** Gets rectangles of left, top, right, bottom ready to draw. */
+    private fun place(areas: FloatArray, count: Int) {
+        val need = count * 12
+        if (corners.capacity() < need) corners = floats(need)
+        corners.clear()
+        for (i in 0 until count) {
+            val l = areas[i * 4]
+            val t = areas[i * 4 + 1]
+            val r = areas[i * 4 + 2]
+            val b = areas[i * 4 + 3]
+            corners.put(l).put(t).put(r).put(t).put(l).put(b)
+            corners.put(l).put(b).put(r).put(t).put(r).put(b)
+        }
+        corners.flip()
+        GLES30.glBindVertexArray(areaArray)
+        GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, areaBuffer)
+        GLES30.glBufferData(GLES30.GL_ARRAY_BUFFER, need * 4, corners, GLES30.GL_STREAM_DRAW)
+    }
+
+    private val whole = FloatArray(4)
+
+    /** Sets everything that does not depend on whether the pages move. */
+    private fun begin(lamp: Lamp, show: Loaded, here: Drawn) {
+        val g = show.stage.theme.glass
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glViewport(0, 0, widthPx, heightPx)
+        GLES30.glDisable(GLES30.GL_BLEND)
+        GLES30.glUseProgram(lamp.program)
+        GLES30.glUniform2f(lamp.size, widthPx / density, heightPx / density)
+        GLES30.glUniform4f(lamp.glass, g.bend, g.blur * BLUR[drawnClarity], g.rainbow, g.edge)
+        synchronized(light) {
+            GLES30.glUniform4fv(lamp.light, 1, light.look, 0)
+            GLES30.glUniform2f(lamp.lean, light.lean[0], light.lean[1])
+            GLES30.glUniform4fv(lamp.touch, 2, light.touch, 0)
+        }
+        bind(0, show.wall)
+        bind(1, here.lens)
+        bind(2, here.over)
+        for ((i, place) in lamp.pictures.withIndex()) if (place >= 0) GLES30.glUniform1i(place, i)
+    }
+
+    private fun finish() {
+        whole[2] = widthPx / density
+        whole[3] = heightPx / density
+        place(whole, 1)
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 6)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+    }
+
+    /** Paints tiles into a saved picture, or only into the part of it that begins at [bottom] and is [tall] pixels high. */
+    private fun paintTiles(
+        show: Loaded, frame: Int, icons: Int, q: Int, plain: Int, tiles: Int, box: IntArray, bottom: Int = 0, tall: Int = heightPx
+    ) {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, frame)
+        GLES30.glViewport(0, bottom, widthPx, tall)
         GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
         GLES30.glScissor(box[0], box[1], box[2], box[3])
         GLES30.glDisable(GLES30.GL_BLEND)
-        bind(0, show.wall)
-        bind(1, into.icons)
+        bind(1, icons)
         GLES30.glBindVertexArray(array)
         if (plain > 0) {
             GLES30.glUseProgram(show.glass.getValue(q * 2).program)
@@ -434,7 +669,7 @@ class GlassRenderer(
         }
         val y0 = heightPx * from / PARTS
         val y1 = heightPx * to / PARTS
-        paintTiles(show, d, q, plain, tiles, intArrayOf(0, y0, widthPx, y1 - y0))
+        paintTiles(show, d.frame, d.icons, q, plain, tiles, intArrayOf(0, y0, widthPx, y1 - y0))
         d.parts = to
     }
 
@@ -454,7 +689,7 @@ class GlassRenderer(
             upload(scene, tiles * Scene.FLOATS_PER_VERTEX)
             for (pool in 0..1) setUniforms(show.glass.getValue(q * 2 + pool), scene)
         }
-        paintTiles(show, d, q, plain, tiles, box)
+        paintTiles(show, d.frame, d.icons, q, plain, tiles, box)
         return true
     }
 
@@ -503,6 +738,8 @@ class GlassRenderer(
         GLUtils.texSubImage2D(
             GLES30.GL_TEXTURE_2D, 0, Scene.GUEST_CELL % IconSheet.SIDE * at, Scene.GUEST_CELL / IconSheet.SIDE * at, picture
         )
+        // Its shadow comes from the smaller copies of the sheet.
+        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
     }
 
     /** Draws the two pages that a swipe shows, next to each other over the still wallpaper. */
@@ -526,56 +763,43 @@ class GlassRenderer(
                 d
             }
         }
-        val s = slider()
-        if (s == null) {
-            // This graphics chip cannot slide them, so the pages change without it.
-            copy((if (at - first < 0.5f) sides[0] ?: sides[1] else sides[1] ?: sides[0]) ?: here)
-            return
-        }
         val theme = show.stage.theme
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-        GLES30.glViewport(0, 0, widthPx, heightPx)
-        GLES30.glDisable(GLES30.GL_BLEND)
-        GLES30.glUseProgram(s.program)
-        GLES30.glUniform2f(s.size, widthPx / density, heightPx / density)
-        GLES30.glUniform4f(s.slide, at - first, bend, pager.fingerY, theme.home.split * heightPx / density / theme.home.height)
-        // A theme with its own glass may not say how solid it is. Its glass then takes on the wallpaper it passes over.
-        GLES30.glUniform1f(s.cut, if ("solidity" in show.glassSource) 1f else 0f)
+        val lamp = show.lamps.getValue(q * MODES + SLIDE)
+        begin(lamp, show, here)
+        GLES30.glUniform4f(lamp.slide, at - first, bend, pager.fingerY, theme.home.split * heightPx / density / theme.home.height)
         GLES30.glUniform4f(
-            s.has, if (sides[0] != null) 1f else 0f, if (sides[1] != null) 1f else 0f,
+            lamp.has, if (sides[0] != null) 1f else 0f, if (sides[1] != null) 1f else 0f,
             sides[0]?.takeIf { it.front != 0 }?.let { 1f / it.frontTall } ?: 0f,
             sides[1]?.takeIf { it.front != 0 }?.let { 1f / it.frontTall } ?: 0f
         )
-        bind(0, show.wall)
-        bind(1, sides[0]?.texture ?: here.texture)
-        bind(2, sides[1]?.texture ?: here.texture)
-        bind(3, sides[0]?.front?.takeIf { it != 0 } ?: here.texture)
-        bind(4, sides[1]?.front?.takeIf { it != 0 } ?: here.texture)
-        bind(5, here.texture)
-        for ((i, place) in s.pictures.withIndex()) GLES30.glUniform1i(place, i)
-        GLES30.glBindVertexArray(0)
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
-        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-    }
-
-    private var noSlider = false
-
-    private fun slider(): Slider? {
-        if (slider == null && !noSlider) try {
-            slider = Slider(program("slide", SCREEN_VERTEX, SLIDE))
-        } catch (e: Exception) {
-            noSlider = true
+        for ((i, side) in sides.withIndex()) {
+            bind(3 + i * 3, side?.lens ?: here.lens)
+            bind(4 + i * 3, side?.over ?: here.over)
+            bind(5 + i * 3, side?.front?.takeIf { it != 0 } ?: here.over)
         }
-        return slider
+        finish()
     }
 
-    private class Slider(val program: Int) {
+    /** One compiled version of light.glsl, with the places of its inputs. */
+    private class Lamp(val program: Int) {
         private fun find(name: String) = GLES30.glGetUniformLocation(program, name)
         val size = find("uSize")
+        val glass = find("uGlass")
+        val light = find("uLight")
+        val lean = find("uLean")
+        val touch = find("uTouch")
         val slide = find("uSlide")
-        val cut = find("uCut")
         val has = find("uHas")
-        val pictures = listOf("uWall", "uPageA", "uPageB", "uFrontA", "uFrontB", "uHere").map { find(it) }
+        val pictures = listOf(
+            "uWall", "uLens", "uOver", "uLensA", "uOverA", "uFrontA", "uLensB", "uOverB", "uFrontB", "uSoft"
+        ).map { find(it) }
+
+        // For the page with all apps.
+        val px = find("uPx")
+        val edge = find("uEdge")
+        val shade = find("uShade")
+        val list = find("uList")
+        val rows = find("uRows")
     }
 
     /** Time since the last frame, rounded to whole screen refreshes so small timing noise does not show. */
@@ -588,12 +812,12 @@ class GlassRenderer(
         return if (abs(dt - refreshes * one) < one * 0.3f) refreshes * one else dt
     }
 
-    private fun pixelBox(scene: Scene): IntArray {
+    private fun pixelBox(scene: Scene, tall: Int = heightPx): IntArray {
         val x0 = floor(scene.dirtyLeft * density).toInt().coerceIn(0, widthPx)
-        val y0 = floor(scene.dirtyTop * density).toInt().coerceIn(0, heightPx)
+        val y0 = floor(scene.dirtyTop * density).toInt().coerceIn(0, tall)
         val x1 = ceil(scene.dirtyRight * density).toInt().coerceIn(0, widthPx)
-        val y1 = ceil(scene.dirtyBottom * density).toInt().coerceIn(0, heightPx)
-        return intArrayOf(x0, heightPx - y1, x1 - x0, y1 - y0)
+        val y1 = ceil(scene.dirtyBottom * density).toInt().coerceIn(0, tall)
+        return intArrayOf(x0, tall - y1, x1 - x0, y1 - y0)
     }
 
     private fun upload(scene: Scene, used: Int) {
@@ -618,26 +842,30 @@ class GlassRenderer(
         val size = find("uSize")
         val px = find("uPx")
         val merge = find("uMerge")
-        val bend = find("uBend")
-        val blur = find("uBlur")
-        val split = find("uSplit")
+        val sway = find("uSway")
         val tint = find("uTint")
         val edge = find("uEdge")
-        val wall = find("uWall")
         val glyphs = find("uGlyphs")
     }
 
-    /** Compiles the two versions of the glass that a quality needs, unless they are ready. */
+    /** Compiles the versions of the glass and the light that a quality needs, unless they are ready. */
     private fun compile(into: Loaded, quality: Int) {
+        for (mode in 0 until MODES) {
+            if (quality * MODES + mode in into.lamps) continue
+            val switches = "#define QUALITY $quality\n#define SLIDE ${if (mode == SLIDE) 1 else 0}\n#define LIST ${if (mode == LIST) 1 else 0}\n"
+            into.lamps[quality * MODES + mode] = Lamp(program("light.glsl", AREA_VERTEX, switch(into.lightSource, switches)))
+        }
         for (pool in 0..1) {
             if (quality * 2 + pool in into.glass) continue
-            val source = into.glassSource
-            val firstLine = source.indexOf('\n') + 1
-            // The last line keeps line numbers in error messages the same as in the file.
-            val switches = "#define QUALITY $quality\n#define POOL $pool\n#define MAX_BLOBS ${Scene.MAX}\n#line 2\n"
-            val full = source.substring(0, firstLine) + switches + source.substring(firstLine)
+            val full = switch(into.glassSource, "#define QUALITY $quality\n#define POOL $pool\n#define MAX_BLOBS ${Scene.MAX}\n")
             into.glass[quality * 2 + pool] = Glass(program("glass.glsl", TILE_VERTEX, full))
         }
+    }
+
+    /** Puts the app's settings after the first line. Line numbers in error messages stay the same as in the file. */
+    private fun switch(source: String, settings: String): String {
+        val firstLine = source.indexOf('\n') + 1
+        return source.substring(0, firstLine) + settings + "#line 2\n" + source.substring(firstLine)
     }
 
     private fun setUniforms(u: Glass, scene: Scene) {
@@ -652,13 +880,147 @@ class GlassRenderer(
         GLES30.glUniform2f(u.size, scene.width, scene.height)
         GLES30.glUniform1f(u.px, density)
         GLES30.glUniform1f(u.merge, g.merge)
-        GLES30.glUniform1f(u.bend, g.bend)
-        GLES30.glUniform1f(u.blur, g.blur)
-        GLES30.glUniform1f(u.split, g.rainbow)
-        GLES30.glUniform1f(u.tint, g.tint)
+        GLES30.glUniform1f(u.sway, scene.sway)
+        GLES30.glUniform1f(u.tint, (g.tint * TINT[drawnClarity]).coerceAtMost(1f))
         GLES30.glUniform1f(u.edge, g.edge)
-        GLES30.glUniform1i(u.wall, 0)
         GLES30.glUniform1i(u.glyphs, 1)
+    }
+
+    // ---- the page with all apps ----
+
+    /** Makes room for the rows of this list, or keeps the room there is. */
+    private fun ringFor(shelf: Shelf): Ring {
+        val high = ShelfBlock.rowPixels(shelf, heightPx)
+        val size = minOf(heightPx / high + 3, IconSheet.SIDE * IconSheet.SIDE / shelf.columns)
+        ring?.let {
+            if (it.theme === shelf.theme && it.width == widthPx && it.rowHeight == high && it.size == size) return it
+            ring = null
+            GLES30.glDeleteFramebuffers(1, intArrayOf(it.frame), 0)
+            GLES30.glDeleteTextures(4, intArrayOf(it.lens, it.over, it.front, it.icons), 0)
+        }
+        val made = Ring(shelf.theme, widthPx, high, size)
+        made.lens = plainPicture(GLES30.GL_RGB10_A2, high * size)
+        made.over = plainPicture(GLES30.GL_RGBA8, high * size)
+        made.front = plainPicture(GLES30.GL_RGBA8, high * size)
+        made.frame = frameFor(made.lens, made.over)
+        val ids = IntArray(1)
+        GLES30.glGenTextures(1, ids, 0)
+        made.icons = ids[0]
+        bind(0, made.icons)
+        smooth()
+        // The glass reads icons in full size, and their shadows from the third smaller copy.
+        val side = IconSheet.CELL * IconSheet.SIDE
+        GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 4, GLES30.GL_RGBA8, side, side)
+        ring = made
+        return made
+    }
+
+    /** Paints a row that was not on the graphics chip yet. */
+    private fun fillRow(show: Loaded, ring: Ring, shelf: Shelf, number: Int, look: String, q: Int): RowDrawn {
+        val place = number % ring.size
+        val cell = place * shelf.columns
+        val scene = shelf.scene(number, cell)
+        scene.resize(widthPx / density, ring.rowHeight / density)
+        val row = shelf.row(number)
+        bind(0, ring.icons)
+        for ((i, icon) in row.withIndex()) {
+            val picture = IconSheet.cell(icon.picture())
+            val at = IconSheet.CELL
+            GLUtils.texSubImage2D(
+                GLES30.GL_TEXTURE_2D, 0, (cell + i) % IconSheet.SIDE * at, (cell + i) / IconSheet.SIDE * at, picture
+            )
+            picture.recycle()
+        }
+        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+        ring.words.eraseColor(0)
+        shelf.words.write(ring.words, row, scene)
+        bind(0, ring.front)
+        GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, place * ring.rowHeight, ring.words)
+        scene.repaintAll()
+        paintRow(show, ring, place, scene, 0f, q)
+        return RowDrawn(number, look, scene, shelf).also { ring.put(it) }
+    }
+
+    private fun paintRow(show: Loaded, ring: Ring, place: Int, scene: Scene, dt: Float, q: Int) {
+        val tiles: Int
+        val plain: Int
+        val box: IntArray
+        synchronized(scene) {
+            scene.advance(dt)
+            tiles = scene.vertexCount
+            plain = scene.plainVertices
+            if (tiles == 0) return
+            box = pixelBox(scene, ring.rowHeight)
+            upload(scene, tiles * Scene.FLOATS_PER_VERTEX)
+            for (pool in 0..1) setUniforms(show.glass.getValue(q * 2 + pool), scene)
+        }
+        box[1] += place * ring.rowHeight
+        paintTiles(show, ring.frame, ring.icons, q, plain, tiles, box, place * ring.rowHeight, ring.rowHeight)
+    }
+
+    /** The row as this list has it, or null if it has to be painted first. */
+    private fun readyRow(ring: Ring, shelf: Shelf, number: Int): RowDrawn? {
+        val row = ring[number] ?: return null
+        if (row.shelf !== shelf) {
+            // Typing a letter makes a new list, but many rows stay the same.
+            if (row.look != shelf.look(number)) return null
+            row.shelf = shelf
+        }
+        return row
+    }
+
+    private fun listTop(): Int = sheet.top + Math.round(0.30f * (heightPx - sheet.out * density).coerceAtLeast(0f))
+    private fun listScroll(): Int = Math.round(sheet.scroll * density)
+
+    /** The rows that can be seen when the list begins at [top]. */
+    private fun seen(ring: Ring, shelf: Shelf, top: Int): IntRange {
+        val scroll = listScroll()
+        val first = scroll / ring.rowHeight
+        val last = (scroll + heightPx - top).coerceAtLeast(0) / ring.rowHeight
+        return first..minOf(last, shelf.rows - 1, first + ring.size - 1)
+    }
+
+    /** Draws the page with all apps, as far as it is out, over the home page. True while a droplet on it still moves. */
+    private fun cover(show: Loaded, here: Drawn, shelf: Shelf, dt: Float, q: Int): Boolean {
+        val ring = ringFor(shelf)
+        val top = listTop()
+        var moves = false
+        for (number in seen(ring, shelf, top)) {
+            val row = readyRow(ring, shelf, number) ?: fillRow(show, ring, shelf, number, shelf.look(number), q)
+            if (row.scene.active) paintRow(show, ring, number % ring.size, row.scene, dt, q)
+            if (row.scene.active) moves = true
+        }
+        val lamp = show.lamps.getValue(q * MODES + LIST)
+        begin(lamp, show, here)
+        GLES30.glUniform1f(lamp.px, density)
+        GLES30.glUniform4f(
+            lamp.edge, heightPx / density - sheet.out, sheet.bulge, sheet.across * widthPx / density, sheet.share
+        )
+        val c = shelf.theme.panelColor
+        GLES30.glUniform4f(
+            lamp.shade, (c shr 16 and 255) / 255f, (c shr 8 and 255) / 255f, (c and 255) / 255f, (c ushr 24) / 255f
+        )
+        GLES30.glUniform4f(lamp.list, top.toFloat(), listScroll().toFloat(), ring.rowHeight.toFloat(), ring.size.toFloat())
+        GLES30.glUniform1f(lamp.rows, shelf.rows.toFloat())
+        bind(3, ring.lens)
+        bind(4, ring.over)
+        bind(5, ring.front)
+        bind(9, show.soft)
+        finish()
+        return moves
+    }
+
+    /** Paints one row that is about to be seen. False if there is nothing left to do. */
+    private fun shelfAhead(show: Loaded, shelf: Shelf, q: Int): Boolean {
+        if (shelf.rows == 0) return false
+        val ring = ringFor(shelf)
+        val seen = seen(ring, shelf, sheet.top)
+        val want = seen.toMutableList()
+        if (want.size < ring.size && seen.last + 1 < shelf.rows) want.add(seen.last + 1)
+        if (want.size < ring.size && seen.first > 0) want.add(seen.first - 1)
+        val number = want.firstOrNull { readyRow(ring, shelf, it) == null } ?: return false
+        fillRow(show, ring, shelf, number, shelf.look(number), q)
+        return true
     }
 
     // ---- the graphics chip's own clock ----
@@ -702,24 +1064,39 @@ class GlassRenderer(
 
     private val answer = IntArray(1)
 
-    /** The saved picture of a whole page. Only its changed parts are drawn again. */
+    /** What is saved about the glass of a whole page. Only its changed parts are worked out again. */
     private fun makePicture(d: Drawn) {
-        val ids = IntArray(1)
-        GLES30.glGenTextures(1, ids, 0)
-        d.texture = ids[0]
-        bind(0, d.texture)
-        GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, GLES30.GL_RGBA8, widthPx, heightPx)
-        plainEdges()
-        GLES30.glGenFramebuffers(1, ids, 0)
-        d.frame = ids[0]
+        // The bending needs finer steps than a colour, or curved lines would show stairs.
+        d.lens = plainPicture(GLES30.GL_RGB10_A2, heightPx)
+        d.over = plainPicture(GLES30.GL_RGBA8, heightPx)
         d.parts = 0
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, d.frame)
+        d.frame = frameFor(d.lens, d.over)
+    }
+
+    private fun frameFor(lens: Int, over: Int): Int {
+        val ids = IntArray(1)
+        GLES30.glGenFramebuffers(1, ids, 0)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, ids[0])
         GLES30.glFramebufferTexture2D(
-            GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, d.texture, 0
+            GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, lens, 0
         )
+        GLES30.glFramebufferTexture2D(
+            GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT1, GLES30.GL_TEXTURE_2D, over, 0
+        )
+        GLES30.glDrawBuffers(2, intArrayOf(GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_COLOR_ATTACHMENT1), 0)
         val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         check(status == GLES30.GL_FRAMEBUFFER_COMPLETE) { "Screen picture failed (code $status)" }
+        return ids[0]
+    }
+
+    private fun plainPicture(kind: Int, tall: Int): Int {
+        val ids = IntArray(1)
+        GLES30.glGenTextures(1, ids, 0)
+        bind(0, ids[0])
+        GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, kind, widthPx, tall)
+        plainEdges()
+        return ids[0]
     }
 
     private fun plainEdges() {
@@ -731,7 +1108,7 @@ class GlassRenderer(
     }
 
     /** Paints the wallpaper once, then makes the smaller copies that the glass uses for blur. */
-    private fun paintWallpaper(theme: Theme): Int {
+    private fun paintWallpaper(into: Loaded, theme: Theme) {
         val ids = IntArray(1)
         GLES30.glGenTextures(1, ids, 0)
         val wall = ids[0]
@@ -740,24 +1117,123 @@ class GlassRenderer(
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, wall)
             smooth()
             val source = theme.wallpaperSource
-            if (source != null) drawWallpaper(source, wall) else pictureWallpaper(theme.wallpaperImage!!)
+            val look = theme.wallpaperLook
+            if (source != null) {
+                drawWallpaper(source, wall)
+            } else if (look != null) {
+                loadPhoto(into, theme.wallpaperImage!!)
+                into.wall = wall
+                into.look = look
+                roomForWallpaper(wall)
+                paintPhoto(into, theme)
+                if (!trying) {
+                    GLES30.glDeleteTextures(1, intArrayOf(into.photo), 0)
+                    into.photo = 0
+                }
+                return
+            } else {
+                pictureWallpaper(theme.wallpaperImage!!)
+            }
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, wall)
             GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
         } catch (e: Exception) {
             GLES30.glDeleteTextures(1, ids, 0)
+            into.wall = 0
             throw e
         }
-        return wall
+        into.wall = wall
     }
 
-    private fun sameWallpaper(a: Theme, b: Theme) =
-        a.wallpaperSource == b.wallpaperSource && a.wallpaperImage.contentEquals(b.wallpaperImage)
+    private fun sameWallpaper(old: Loaded, b: Theme): Boolean {
+        val a = old.stage.theme
+        // To try a picture, all of it has to be at hand.
+        if (trying && b.wallpaperLook != null && old.photo == 0) return false
+        return a.wallpaperSource == b.wallpaperSource && old.look == b.wallpaperLook && a.wallpaperImage.contentEquals(b.wallpaperImage)
+    }
 
-    /** Reads one of the small copies of the wallpaper back from the graphics chip and blurs it. */
-    private fun readBackdrop(wall: Int): Bitmap {
+    // ---- a picture of yours ----
+
+    /** Puts the whole picture on the graphics chip, with smaller copies for blur. */
+    private fun loadPhoto(into: Loaded, file: ByteArray) {
+        val picture = try {
+            BitmapFactory.decodeByteArray(file, 0, file.size)
+        } catch (e: OutOfMemoryError) {
+            null
+        } ?: throw ThemeProblem("wallpaper", "your picture could not be opened")
+        val ids = IntArray(1)
+        GLES30.glGenTextures(1, ids, 0)
+        into.photo = ids[0]
+        into.photoWide = picture.width
+        into.photoHigh = picture.height
+        bind(0, into.photo)
+        smooth()
+        GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, picture, 0)
+        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+        picture.recycle()
+    }
+
+    /** Draws the picture the way it should lie, and makes the smaller copies that the glass needs. */
+    private fun paintPhoto(show: Loaded, theme: Theme) {
+        val look = show.look ?: return
+        if (photoProgram == 0) photoProgram = program("the wallpaper", FULL_VERTEX, PHOTO_FRAGMENT)
+        val wide = widthPx / density
+        val high = heightPx / density
+        val part = look.part(show.photoWide / show.photoHigh.toFloat(), widthPx / heightPx.toFloat())
+        // Dots of the picture for one of the screen.
+        val dots = part[3] * show.photoHigh / heightPx
+        val reach = look.blur * look.blur * MOST_BLUR
+        onto(show.wall) {
+            GLES30.glUseProgram(photoProgram)
+            fun at(name: String) = GLES30.glGetUniformLocation(photoProgram, name)
+            GLES30.glUniform2f(at("uSize"), wide, high)
+            GLES30.glUniform4f(at("uPart"), part[0], part[1], part[2], part[3])
+            GLES30.glUniform2f(at("uReach"), reach * part[2] / wide, reach * part[3] / high)
+            // With blur, each point stands for a small area, so it comes from a smaller copy.
+            val area = maxOf(dots, dots * density * reach * 0.42f)
+            GLES30.glUniform1f(at("uLevel"), (ln(area) / ln(2f)).coerceAtLeast(0f))
+            val light = Wallpapers.brightness(theme.textColor) > 0.5f
+            GLES30.glUniform2f(at("uShade"), look.shade * 0.85f, if (light) 0f else 1f)
+            GLES30.glUniform1i(at("uPhoto"), 0)
+            bind(0, show.photo)
+        }
+        bind(0, show.wall)
+        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+    }
+
+    private var photoProgram = 0
+
+    /** Makes room for a wallpaper as large as the screen, and for its smaller copies. */
+    private fun roomForWallpaper(wall: Int) {
+        bind(0, wall)
+        var levels = 1
+        while (maxOf(widthPx, heightPx) shr levels > 0) levels++
+        GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, levels, GLES30.GL_RGBA8, widthPx, heightPx)
+    }
+
+    /** Draws over the whole of a texture that is as large as the screen. [prepare] chooses what. */
+    private fun onto(wall: Int, prepare: () -> Unit) {
+        val ids = IntArray(1)
+        GLES30.glGenFramebuffers(1, ids, 0)
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, ids[0])
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, wall, 0)
+        val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
+        if (status == GLES30.GL_FRAMEBUFFER_COMPLETE) {
+            GLES30.glViewport(0, 0, widthPx, heightPx)
+            GLES30.glDisable(GLES30.GL_BLEND)
+            prepare()
+            GLES30.glBindVertexArray(0)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+        }
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+        GLES30.glDeleteFramebuffers(1, ids, 0)
+        check(status == GLES30.GL_FRAMEBUFFER_COMPLETE) { "Wallpaper surface failed (code $status)" }
+    }
+
+    /** Reads one of the smaller copies of the wallpaper back from the graphics chip, no wider than [most] pixels. */
+    private fun readBack(wall: Int, most: Int): Bitmap {
         var level = 0
-        while (widthPx shr level > 150) level++
+        while (widthPx shr level > most) level++
         val w = maxOf(widthPx shr level, 1)
         val h = maxOf(heightPx shr level, 1)
         val bytes = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
@@ -770,40 +1246,34 @@ class GlassRenderer(
         GLES30.glReadPixels(0, 0, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, bytes)
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
         GLES30.glDeleteFramebuffers(1, ids, 0)
-        val pixels = IntArray(w * h) {
-            val r = bytes.get(it * 4).toInt() and 255
-            val g = bytes.get(it * 4 + 1).toInt() and 255
-            val b = bytes.get(it * 4 + 2).toInt() and 255
-            (255 shl 24) or (r shl 16) or (g shl 8) or b
+        // A bitmap keeps its colours in the same order as the graphics chip does.
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            copyPixelsFromBuffer(bytes)
+            setHasAlpha(false)
         }
-        repeat(3) { Blur.soften(pixels, w, h, 4) }
-        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { setPixels(pixels, 0, w, 0, 0, w, h) }
+    }
+
+    /** A small, blurred copy of the wallpaper. */
+    private fun readBackdrop(wall: Int): Bitmap {
+        val b = readBack(wall, 150)
+        val pixels = IntArray(b.width * b.height)
+        b.getPixels(pixels, 0, b.width, 0, 0, b.width, b.height)
+        repeat(3) { Blur.soften(pixels, b.width, b.height, 4) }
+        b.setPixels(pixels, 0, b.width, 0, 0, b.width, b.height)
+        return b
     }
 
     private fun drawWallpaper(source: String, wall: Int) {
         val painter = program("wallpaper.glsl", FULL_VERTEX, source)
-        var levels = 1
-        while (maxOf(widthPx, heightPx) shr levels > 0) levels++
-        GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, levels, GLES30.GL_RGBA8, widthPx, heightPx)
-        val ids = IntArray(1)
-        GLES30.glGenFramebuffers(1, ids, 0)
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, ids[0])
-        GLES30.glFramebufferTexture2D(
-            GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, wall, 0
-        )
-        val status = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER)
-        if (status == GLES30.GL_FRAMEBUFFER_COMPLETE) {
-            GLES30.glViewport(0, 0, widthPx, heightPx)
-            GLES30.glDisable(GLES30.GL_BLEND)
-            GLES30.glUseProgram(painter)
-            GLES30.glUniform2f(GLES30.glGetUniformLocation(painter, "uSize"), widthPx / density, heightPx / density)
-            GLES30.glBindVertexArray(0)
-            GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3)
+        try {
+            roomForWallpaper(wall)
+            onto(wall) {
+                GLES30.glUseProgram(painter)
+                GLES30.glUniform2f(GLES30.glGetUniformLocation(painter, "uSize"), widthPx / density, heightPx / density)
+            }
+        } finally {
+            GLES30.glDeleteProgram(painter)
         }
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-        GLES30.glDeleteFramebuffers(1, ids, 0)
-        GLES30.glDeleteProgram(painter)
-        check(status == GLES30.GL_FRAMEBUFFER_COMPLETE) { "Wallpaper surface failed (code $status)" }
     }
 
     /** Fills the screen with a picture file, cutting off what does not fit. */
@@ -829,6 +1299,15 @@ class GlassRenderer(
         photo.recycle()
         GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, fitted, 0)
         fitted.recycle()
+    }
+
+    private fun softCopy(picture: Bitmap): Int {
+        val ids = IntArray(1)
+        GLES30.glGenTextures(1, ids, 0)
+        bind(0, ids[0])
+        plainEdges()
+        GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, picture, 0)
+        return ids[0]
     }
 
     private fun loadIcons(icons: IconSheet): Int {
@@ -896,8 +1375,24 @@ class GlassRenderer(
 
         private val NO_BOX = IntArray(4)
 
+        /** How far the blur of a picture reaches at most, in dp. */
+        private const val MOST_BLUR = 34f
+
+        /** What light.glsl draws: a page at rest, pages that move, or the page with all apps over a page. */
+        private const val STILL = 0
+        private const val SLIDE = 1
+        private const val LIST = 2
+        private const val MODES = 3
+
         /** A page that is painted ahead takes this many frames. */
         private const val PARTS = 8
+
+        /** How much blur and colour the three kinds of clarity leave. */
+        private val BLUR = floatArrayOf(0.35f, 1f, 1.7f)
+        private val TINT = floatArrayOf(0.45f, 1f, 1.25f)
+
+        /** Glass that a theme brought along before Droplet 0.8 drew its own picture, and that no longer works. */
+        fun isNew(glass: String) = "outLens" in glass
 
         private fun floats(count: Int): FloatBuffer =
             ByteBuffer.allocateDirect(count * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -921,61 +1416,60 @@ void main() {
 }
 """
 
-        // One large triangle that covers the screen, with 0,0 at its top left.
-        const val SCREEN_VERTEX = """#version 300 es
+        const val AREA_VERTEX = """#version 300 es
+layout(location = 0) in highp vec2 aPos;
 uniform highp vec2 uSize;
 out highp vec2 vPos;
 void main() {
-    vec2 at = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-    vPos = vec2(at.x, 1.0 - at.y) * uSize;
-    gl_Position = vec4(at * 2.0 - 1.0, 0.0, 1.0);
+    vPos = aPos;
+    gl_Position = vec4(aPos.x / uSize.x * 2.0 - 1.0, 1.0 - aPos.y / uSize.y * 2.0, 0.0, 1.0);
 }
 """
 
-        // Page pictures have their row 0 at the bottom, the wallpaper and the texts at the top.
-        const val SLIDE = """#version 300 es
+        /** A picture of yours as the wallpaper: a part of it, softer and darker if you like. */
+        const val PHOTO_FRAGMENT = """#version 300 es
 precision highp float;
-uniform vec2 uSize;
-uniform vec4 uSlide;    // how far the first page has gone, how much it bends, the finger's height, the line above the dock
-uniform float uCut;     // 1 if the pictures say how solid the glass is
-uniform vec4 uHas;      // whether there is a first and a second page, and the scale of their texts, or 0
-uniform sampler2D uWall;
-uniform sampler2D uPageA;
-uniform sampler2D uPageB;
-uniform sampler2D uFrontA;
-uniform sampler2D uFrontB;
-uniform sampler2D uHere;
 in vec2 vPos;
+uniform vec2 uSize;
+uniform sampler2D uPhoto;
+uniform vec4 uPart;      // the part on screen: left, top, width and height
+uniform vec2 uReach;     // how far the blur reaches
+uniform float uLevel;    // which smaller copy to read
+uniform vec2 uShade;     // how much darker, or lighter if the second number is 1
 out vec4 outColor;
-
-vec3 page(sampler2D picture, sampler2D front, float tall, vec2 uv, vec3 wall) {
-    vec4 there = textureLod(picture, vec2(uv.x, 1.0 - uv.y), 0.0);
-    vec3 plain = textureLod(uWall, uv, 0.0).rgb;
-    // Shadows darken whatever wallpaper they pass over, and solid glass moves as it is.
-    vec3 shade = clamp((wall + 0.02) * (there.rgb + 0.02) / (plain + 0.02) - 0.02, 0.0, 1.0);
-    vec3 c = mix(shade, there.rgb, there.a * uCut);
-    if (tall > 0.0) {
-        vec4 words = textureLod(front, vec2(uv.x, uv.y * tall), 0.0);
-        c = words.rgb + c * (1.0 - words.a);
-    }
-    return c;
-}
-
 void main() {
-    vec2 uv = vPos / uSize;
-    vec3 c = textureLod(uWall, uv, 0.0).rgb;
-    float hold = smoothstep(uSlide.w - 5.0, uSlide.w + 5.0, vPos.y);
-    if (hold < 1.0) {
-        float far = (vPos.y - uSlide.z) / uSize.y;
-        float x = uv.x + uSlide.x - uSlide.y * far * far / (far * far + 0.05) / uSize.x;
-        if (x >= 0.0 && x < 1.0) {
-            if (uHas.x > 0.5) c = page(uPageA, uFrontA, uHas.z, vec2(x, uv.y), c);
-        } else if (x >= 1.0 && x < 2.0) {
-            if (uHas.y > 0.5) c = page(uPageB, uFrontB, uHas.w, vec2(x - 1.0, uv.y), c);
+    vec2 at = uPart.xy + vPos / uSize * uPart.zw;
+    vec3 c = vec3(0.0);
+    if (uReach.x <= 0.0) {
+        c = textureLod(uPhoto, at, uLevel).rgb;
+    } else {
+        // Points on a spiral, close together in the middle, which count less towards the end.
+        float sum = 0.0;
+        for (int i = 0; i < 24; i++) {
+            float r = sqrt((float(i) + 0.5) / 24.0);
+            float a = float(i) * 2.39996;
+            float much = 1.0 - 0.75 * r * r;
+            c += textureLod(uPhoto, at + vec2(cos(a), sin(a)) * r * uReach, uLevel).rgb * much;
+            sum += much;
         }
+        c /= sum;
     }
-    if (hold > 0.0) c = mix(c, textureLod(uHere, vec2(uv.x, 1.0 - uv.y), 0.0).rgb, hold);
-    outColor = vec4(c, 1.0);
+    c = mix(c, vec3(uShade.y), uShade.x);
+    // A little noise, so that soft skies do not show steps.
+    float noise = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+    outColor = vec4(c + (noise - 0.5) / 255.0, 1.0);
+}
+"""
+
+        /** The wallpaper where nothing lies on it. */
+        const val PLAIN_FRAGMENT = """#version 300 es
+precision highp float;
+in vec2 vPos;
+uniform vec2 uSize;
+uniform sampler2D uWall;
+out vec4 outColor;
+void main() {
+    outColor = vec4(textureLod(uWall, vPos / uSize, 0.0).rgb, 1.0);
 }
 """
 

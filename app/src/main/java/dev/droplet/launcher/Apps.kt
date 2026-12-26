@@ -42,7 +42,12 @@ class Apps(private val context: Context) {
         icons.keys.retainAll(all.map { it.key }.toSet())
     }
 
+    /** Counts up whenever icons may have changed. */
+    @Volatile var edition = 0
+        private set
+
     fun forgetIcons(packageName: String) {
+        edition++
         for (key in icons.keys.toList()) if (key.startsWith("$packageName/")) icons.remove(key)
     }
 
@@ -110,7 +115,16 @@ class Apps(private val context: Context) {
     private fun main(category: String) = Intent(Intent.ACTION_MAIN).addCategory(category)
 
     companion object {
+        /** The list of the launcher, for the lock page, so that it does not have to be read twice. */
+        var last: Apps? = null
+
         private const val ICON = 144
+
+        /** Everything [find] knows besides package names. */
+        val ROLES = listOf(
+            "phone", "messages", "contacts", "camera", "gallery", "clock", "calendar", "weather", "music", "maps", "notes",
+            "files", "mail", "browser", "calculator", "settings"
+        )
 
         /** Words that help to recognise an app when Android itself cannot say. Best guess first. */
         private val WORDS = mapOf(

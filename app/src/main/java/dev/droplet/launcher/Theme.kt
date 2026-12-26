@@ -49,8 +49,13 @@ class Slot(
     /** Which block of icons it belongs to, and where it is in there. */
     val group: Int = 0,
     val column: Int = 0,
-    val row: Int = 0
-)
+    val row: Int = 0,
+    /** Which outline of the theme it has, or -1 for the one that belongs to its place. */
+    val outline: Int = -1
+) {
+    /** Somewhere between the theme's places, where it was put by hand. A widget has its upper left corner there. */
+    val loose: Boolean get() = group == Home.LOOSE
+}
 
 /** Rows and columns of places. Positions are in the design's own units. */
 class Grid(
@@ -122,9 +127,13 @@ class Home(
     companion object {
         const val PAGE = "page "
         const val MORE = -1
+        const val LOOSE = -2
 
         /** The name of a place on a page after the first, both counted from 0. */
         fun name(page: Int, place: Int) = "$PAGE${page + 1}/$place"
+
+        /** The name of something on a page that has no place of the theme, but one of its own. */
+        fun looseName(page: Int, number: Int) = "$PAGE${page + 1}/free $number"
     }
 }
 
@@ -143,11 +152,24 @@ class Theme(
     val glyphs: Map<String, String>,
     val home: Home,
     val glassSource: String?,
+    val lightSource: String?,
     val wallpaperSource: String?,
     val wallpaperImage: ByteArray?,
     val badgeColor: Int,
-    val panel: PanelSpec
+    val panel: PanelSpec,
+    /** How [wallpaperImage] lies on the screen if it is a picture of yours. */
+    val wallpaperLook: WallLook? = null
 ) {
+    /** True if it has another wallpaper than the one in its files. */
+    var isDressed = false
+        private set
+
+    /** The same theme with another wallpaper, and pages and menus in a colour that suits it. */
+    fun dressed(source: String?, image: ByteArray?, look: WallLook?, panelColor: Int) = Theme(
+        id, name, glass, radius, outlines, textColor, shadowColor, panelColor, darkStatusIcons, fontName, font, glyphs, home,
+        glassSource, lightSource, source, image, badgeColor, panel, look
+    ).also { it.isDressed = true }
+
     companion object {
         const val MAX_ICONS = 28
         private val IMAGES = listOf("wallpaper.webp", "wallpaper.png", "wallpaper.jpg", "wallpaper.jpeg")
@@ -233,6 +255,7 @@ class Theme(
                 glyphs = glyphs,
                 home = home(open(files, "home.json"), colors, glyphs, textColor),
                 glassSource = files.bytes("glass.glsl")?.let { decode(it) },
+                lightSource = files.bytes("light.glsl")?.let { decode(it) },
                 wallpaperSource = wallpaper,
                 wallpaperImage = image,
                 badgeColor = if (look.has("badge")) look.color("badge") else 0xFFD93A4A.toInt(),

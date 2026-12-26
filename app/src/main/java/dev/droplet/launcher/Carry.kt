@@ -68,6 +68,9 @@ class Carry(private val host: Host) {
         fun guest(page: HomePage, load: Load)
         fun rings(slots: List<Slot>)
 
+        /** True if icons may also go between the theme's places. */
+        val freely: Boolean
+
         /** Adds a page at the end and calls back when it is there. False if there cannot be more. */
         fun addPage(then: () -> Unit): Boolean
 
@@ -255,12 +258,19 @@ class Carry(private val host: Host) {
         val onto = over
         val sx = scene.width / scene.theme.home.width
         val sy = scene.height / scene.theme.home.height
-        val near = board.free.minByOrNull { hypot(it.x * sx - d.x, it.y * sy - d.y) }
-        // An icon that is moved on its own page goes back home when it is let go between places.
-        val free = near?.takeIf { !own || hypot(it.x * sx - d.x, it.y * sy - d.y) < d.radius * 1.2f }
+        val goal = if (host.freely) {
+            board.settle(d.x / sx, d.y / sy, board.slots.firstOrNull { it.app == load.from })
+        } else {
+            val near = board.free.minByOrNull { hypot(it.x * sx - d.x, it.y * sy - d.y) }
+            // An icon that is moved on its own page goes back home when it is let go between places.
+            near?.takeIf { !own || hypot(it.x * sx - d.x, it.y * sy - d.y) < d.radius * 1.2f }?.let { Board.Goal(it, it.x, it.y) }
+        }
+        // Beside another icon there is room, but right on top of it there is only one meaning.
+        val aside = host.freely && !armed && onto != null && hypot(onto.homeX - d.x, onto.homeY - d.y) > onto.radius * 0.45f
+        val outline = if (own) scene.outline(d) else 0
         stop()
 
-        if (onto != null && onto.icon.slot.app != load.folder) {
+        if (onto != null && !aside && onto.icon.slot.app != load.folder) {
             val into = onto.icon.slot.app
             if (armed) {
                 if (join(load, into, onto.icon.label)) {
@@ -286,18 +296,27 @@ class Carry(private val host: Host) {
                 return
             }
         }
-        if (free == null) {
+        // Something that already lies loose on this page keeps its name.
+        val name = goal?.slot?.app ?: goal?.let { load.from?.takeIf { from -> own && d.icon.slot.loose && from == d.icon.slot.app } ?: host.places.newLoose(number) }
+        if (goal == null || name == null || goal.slot != null && name == load.from) {
             back(scene)
             if (!own) host.tell("This page is full.", null)
             return
         }
-        if (load.from != null) {
-            host.places.swap(load.from, free.app)
+        if (goal.slot != null) {
+            if (load.from != null) {
+                host.places.swap(load.from, name)
+            } else {
+                load.take()
+                host.places.put(name, load.content)
+            }
         } else {
-            load.take()
-            host.places.put(free.app, load.content)
+            val content = if (load.from != null) host.places.at(load.from) else load.content
+            if (load.from == null) load.take() else if (load.from != name) host.places.put(load.from, Content.Empty)
+            val home = scene.theme.home
+            host.places.place(name, content, Spot(goal.x / home.width, goal.y / home.height, outline))
         }
-        synchronized(scene) { scene.moveHome(d, free.x * sx, free.y * sy) }
+        synchronized(scene) { scene.moveHome(d, goal.x * sx, goal.y * sy) }
         host.changed()
     }
 

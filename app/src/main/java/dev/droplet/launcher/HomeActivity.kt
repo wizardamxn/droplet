@@ -3,6 +3,7 @@ package dev.droplet.launcher
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.ActivityOptions
+import android.app.WallpaperManager
 import android.app.role.RoleManager
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -30,6 +31,7 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.os.UserHandle
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -41,6 +43,7 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.widget.FrameLayout
 import android.widget.TextView
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -53,11 +56,12 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
 
     /** A theme with everything needed to put it on screen. */
     private class Ready(
-        val files: ThemeFiles, val stage: Stage, val fonts: Fonts, val look: List<String>, val spots: List<Spot>, val empty: Set<Int>
+        val files: ThemeFiles, val stage: Stage, val fonts: Fonts, val look: List<String>, val spots: List<WidgetSpot>, val empty: Set<Int>,
+        val faces: Map<String, Face>
     )
 
     /** A widget on a home page, in the design's own units. */
-    private class Spot(val page: Int, val slot: String, val id: Int, val box: Board.Box)
+    private class WidgetSpot(val page: Int, val slot: String, val id: Int, val box: Board.Box)
 
     /** How one place on the home screen looks. [picture] is a drawing as text, a bitmap, or a list of those. */
     private class Shown(
@@ -71,6 +75,8 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
 
     private lateinit var apps: Apps
     private lateinit var themes: ThemeStore
+    private lateinit var wallpapers: Wallpapers
+    private lateinit var editor: WallpaperEditor
     private lateinit var renderer: GlassRenderer
     private lateinit var surface: GLSurfaceView
     private lateinit var text: HomeText
@@ -93,6 +99,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     private lateinit var signal: PhoneSignal
     private lateinit var link: PhoneLink
     private lateinit var frost: Frost
+    private lateinit var tilt: TiltWatch
     private lateinit var banner: TextView
     private lateinit var check: SpeedCheck
     private lateinit var live: LiveEdit
@@ -110,13 +117,23 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     @Volatile private var gpu = "Unknown GPU"
     private var starting = true
 
+    /** You were somewhere else, so the light greets you when you come back. */
+    private var away = false
+
+    /** Whether the light on the glass follows how the phone is held. */
+    private var followsPhone = true
+
     /** How often this screen can refresh, for each of its modes. */
     private var rates: List<Float> = emptyList()
     private var switches: ControlsBlock? = null
+    private val sliders = HashMap<String, SliderBlock>()
     private var batteryLevel = -1
     private var charging = false
     private var art: GlassArt? = null
     private var backdrop: Bitmap? = null
+
+    /** The glass for everything above the home screen. Null on phones older than Android 13. */
+    private var pageGlass: LiveGlass? = null
     private val expanded = HashSet<String>()
 
     /** Droplet draws its own line at the top, so a swipe from the very top opens its own page. */
@@ -132,15 +149,38 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         // First of all, so that nothing after it can go wrong unseen.
         crashes = Crashes(this, VERSION)
         turnedOff = crashes.suspects.start(crashes.stopped)
-        apps = Apps(this)
+        apps = Apps(applicationContext)
+        Apps.last = apps
+        LockWatch.start(this)
         themes = ThemeStore(this)
+        wallpapers = Wallpapers(this, settings, themes)
         live = LiveEdit(::receive)
 
         askForFastestScreen()
-        val engineGlass = assets.open("engine/glass.glsl").bufferedReader().use { it.readText() }
-        renderer = GlassRenderer(resources.displayMetrics.density, engineGlass, this)
+        fun engine(name: String) = assets.open("engine/$name").bufferedReader().use { it.readText() }
+        renderer = GlassRenderer(resources.displayMetrics.density, engine("glass.glsl"), engine("light.glsl"), this)
         renderer.rhythm.rates = rates
         renderer.quality = settings.getInt("quality", 2)
+        if (Build.VERSION.SDK_INT >= 33) pageGlass = try {
+            LiveGlass(engine("pane.agsl")).also { it.density = unit }
+        } catch (e: RuntimeException) {
+            // This phone does not understand the program, so the pages keep the flat glass of older phones.
+            pageProblem = e.message.orEmpty().take(300)
+            null
+        }
+        setPageGlass()
+        renderer.clarity = settings.getInt("clarity", 1).coerceIn(0, 2)
+        followsPhone = settings.getBoolean("followsPhone", true)
+        freely = settings.getBoolean("freely", true)
+        tilt = TiltWatch(this, ui) { x, y ->
+            renderer.light.tilt(x, y)
+            wake()
+            Where.glass?.let { glass ->
+                glass.light.tilt(x, y)
+                for (page in pages) if (page.visibility == View.VISIBLE) page.relight()
+                if (menu.visibility == View.VISIBLE) menu.invalidate()
+            }
+        }
         pageCount = settings.getInt("pages", 2).coerceIn(1, Pager.MOST)
         surface = GLSurfaceView(this).apply {
             setEGLContextClientVersion(3)
@@ -157,14 +197,26 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             override fun get(slot: String) = saved.getString(slot, null)
             override fun put(slot: String, value: String?) = saved.edit().putString(slot, value).apply()
         })
-        drawer = Drawer(this, apps)
-        drawer.onHold = { app, x, y, n ->
-            appMenu(app, x, y, n)
+        drawer = Drawer(this, apps, renderer) {
+            if (drawer.leads) {
+                // The page asks for each picture right after it moved, so the two are always in step.
+                if (surface.renderMode != GLSurfaceView.RENDERMODE_WHEN_DIRTY) surface.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+                surface.requestRender()
+            } else {
+                wake()
+            }
+        }
+        drawer.onClosed = ::wake
+        drawer.onHold = { app, x, y, radius ->
+            appMenu(app, x, y, radius)
             root.offer({ fx, fy ->
                 dropMenu()
                 drawer.close()
-                carry.float(Carry.Load(Content.App(app.key, null), app.label, app.key, apps.icon(app), Theme.CLEAR), fx, fy)
-                follow()
+                val content = asContent(app)
+                current?.stage?.theme?.let { shown(it, content) }?.let {
+                    carry.float(Carry.Load(content, it.label, it.key, it.picture, it.rgb), fx, fy)
+                    follow()
+                }
             }, ::carryOn)
         }
         panel = Panel(this, Side.TOP)
@@ -217,7 +269,18 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             if (art?.theme?.darkStatusIcons == true) colorStatus()
             // The panel slides in behind the line at the top, so that steps aside until the panel is in its place.
             if (page === panel) status.alpha = maxOf(1f - out * 8f, (out - 0.88f) / 0.12f).coerceIn(0f, 1f)
+            if (page === drawer) {
+                text.invalidate()
+                layer.invalidate()
+            }
         }
+        editor = WallpaperEditor(this) { look ->
+            renderer.trial = look
+            wake()
+        }
+        root.addView(editor, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        text.lid = drawer
+        layer.lid = drawer
         val size = (Ghost.SIZE * unit).toInt()
         root.addView(ghost, FrameLayout.LayoutParams(size, size))
         root.addView(menu, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -227,7 +290,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         root.addView(banner, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP).apply {
             setMargins(side, 0, side, 0)
         })
-        frost = Frost(root, surface, ui) { listOf(menu, whisper, status, ghost) }
+        frost = Frost(root, surface, ui) { listOf(menu, whisper, status, ghost, editor) }
         surface.addOnLayoutChangeListener { _, l, t, r, b, l0, t0, r0, b0 ->
             if (r - l != r0 - l0 || b - t != b0 - t0) ui.post { showWidgets() }
         }
@@ -252,7 +315,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     /** With gesture navigation, a swipe from the side means "back". On the home pages it turns the page instead. */
     private fun keepEdges() {
         if (Build.VERSION.SDK_INT < 29) return
-        val now = !menu.isOpen && pages.none { it.visibility == View.VISIBLE }
+        val now = !menu.isOpen && (pages.none { it.visibility == View.VISIBLE } || editor.isOpen)
         if (now == ownsEdges || root.width == 0) return
         ownsEdges = now
         root.systemGestureExclusionRects = if (now) listOf(Rect(0, 0, root.width, root.height)) else emptyList()
@@ -271,6 +334,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         }
         for (page in pages) page.setPadding(0, top, 0, bottom)
         menu.setPadding(0, top, 0, bottom)
+        editor.bottomRoom = bottom
         whisper.setPadding(0, 0, 0, bottom)
         status.visibility = if (ownBar) View.VISIBLE else View.GONE
         status.layoutParams = status.layoutParams.apply { height = top }
@@ -300,7 +364,8 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             var problem: String? = null
             val ready = if (stuck) {
                 problem = "Droplet stopped while it was starting, so it opened the original $FIRST_NAME theme. " +
-                    "Hold an empty spot to choose a theme again."
+                    "Hold an empty spot to choose a theme or wallpaper again."
+                wallpapers.choice = ""
                 prepare(themes.original(FIRST))
             } else {
                 try {
@@ -312,8 +377,9 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             }
             ui.post {
                 show(ready) { failed ->
-                    if (failed != null && ready.stage.theme.id != FIRST) {
+                    if (failed != null && (ready.stage.theme.id != FIRST || ready.stage.theme.isDressed)) {
                         tell(failed)
+                        wallpapers.choice = ""
                         work { val safe = prepare(themes.original(FIRST)); ui.post { show(safe, ::glassFailed) } }
                     } else {
                         glassFailed(failed)
@@ -343,7 +409,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             addAction(Intent.ACTION_BATTERY_CHANGED)
         })
         text.invalidate()
-        NoteService.onChange = { notesChanged() }
+        NoteService.watch(this) { notesChanged() }
         NoteService.wake(this)
         music.start()
         controls.start()
@@ -360,6 +426,16 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         onScreen = true
         current?.let { drawBehindBars(it.stage.theme.darkStatusIcons) }
         surface.onResume()
+        pageGlass?.moves = TiltWatch.movesAllowed(this)
+        setPageGlass()
+        if (wantsLock) {
+            wantsLock = false
+            if (LockWatch.mayOpen(this)) ui.post { switchLock(true) }
+        }
+        if (LockWatch.failed(this)) say("The lock page did not start, so it is off again.")
+        if (away) greet(0.3f)
+        away = false
+        if (followsPhone) tilt.start()
         ui.post { readRefreshRate() }
         notesChanged()
         frontsSoon()
@@ -374,19 +450,23 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         touch.cancel()
         carry.cancel()
         check.stop()
+        tilt.stop()
+        renderer.light.letGo()
         surface.onPause()
         super.onPause()
     }
 
     override fun onStop() {
         unregisterReceiver(clock)
-        NoteService.onChange = null
+        NoteService.stopWatching(this)
         music.stop()
         controls.stop()
         signal.stop()
         link.stop()
         widgets.stopListening()
         visibleSince = 0L
+        away = true
+        editor.cancel()
         closePages(quickly = true)
         super.onStop()
     }
@@ -397,6 +477,13 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         ui.removeCallbacksAndMessages(null)
         worker.shutdownNow()
         super.onDestroy()
+    }
+
+    /** The glass forms, and its light travels around it once. [from] is how much glass is there already. */
+    private fun greet(from: Float) {
+        if (!TiltWatch.movesAllowed(this)) return
+        renderer.light.arrive(from)
+        wake()
     }
 
     /** The home button was pressed while the home screen was already open. */
@@ -422,6 +509,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         val top = pages.lastOrNull { it.isOpen }
         when {
             menu.isOpen -> menu.close()
+            editor.cancel() -> {}
             panel.isOpen && panel.stopReply() -> {}
             top != null -> top.close()
             layer.stopStretching() -> {}
@@ -434,6 +522,10 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == PICTURE) {
+            if (resultCode == RESULT_OK) data?.data?.let { tryPicture(it) }
+            return
+        }
         widgets.onResult(requestCode, resultCode == RESULT_OK)
     }
 
@@ -443,23 +535,24 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     private fun prepare(files: ThemeFiles): Ready {
         // The same files give the same theme, so pages that did not change can stay as they are.
         val old = latest?.takeIf { it.files === files }
-        val theme = old?.stage?.theme ?: themes.read(files)
+        val theme = old?.stage?.theme ?: wallpapers.dress(themes.read(files), trying)
         val fonts = old?.fonts ?: Fonts(this, theme)
         val pages = ArrayList<HomePage>()
-        val spots = ArrayList<Spot>()
+        val spots = ArrayList<WidgetSpot>()
         val empty = HashSet<Int>()
         for (number in 0 until pageCount) {
             val inside = HashMap<Slot, Shown?>()
             val board = board(theme, number, inside)
-            for (b in board.blocks) spots.add(Spot(number, b.slot.app, b.id, board.box(b.slot, b.wide, b.tall)))
+            for (b in board.blocks) spots.add(WidgetSpot(number, b.slot.app, b.id, board.box(b.slot, b.wide, b.tall)))
             if (number > 0 && apps.all.isNotEmpty() && board.empty) empty.add(number)
             val sheet = IconSheet()
             val look = ArrayList<String>()
             val icons = ArrayList<HomeIcon>()
             for (slot in board.slots) {
                 val s = inside.getValue(slot)
-                look.add(if (s == null) "${slot.app} -" else "${slot.app} ${s.label}|${s.key}|${s.packages.sorted()}")
-                if (s == null) continue
+                val where = if (slot.loose) "${slot.app} ${slot.x} ${slot.y} ${slot.outline}" else slot.app
+                look.add(if (s == null) "$where -" else "$where ${s.label}|${s.key}|${s.packages.sorted()}")
+                if (s == null || icons.size == Theme.MAX_ICONS) continue
                 val cell = when (s.picture) {
                     is String -> sheet.drawing(s.key, s.picture)
                     is Bitmap -> sheet.app(s.key, s.picture)
@@ -471,15 +564,44 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             val same = old?.stage?.pages?.firstOrNull { it.look == look }
             pages.add(same ?: HomePage(look, Scene(theme, icons), sheet))
         }
-        val look = pages.flatMap { it.look } + spots.map { "${it.page} ${it.slot} ${it.id} ${it.box.right} ${it.box.bottom}" } +
-            empty.sorted().toString()
-        return Ready(files, Stage(theme, pages), fonts, look, spots, empty)
+        val faces = faces(theme)
+        val look = pages.flatMap { it.look } + spots.map { "${it.page} ${it.slot} ${it.id} ${it.box.left} ${it.box.top} ${it.box.right} ${it.box.bottom}" } +
+            empty.sorted().toString() + faces.map { "${it.key} ${it.value.role}" }.sorted()
+        return Ready(files, Stage(theme, pages), fonts, look, spots, empty, faces)
     }
+
+    private var facesOf: List<AppEntry>? = null
+    private var roles: Map<String, String> = emptyMap()
+
+    /** The apps that this theme has a drawing for, so they look the same in the list as on the home screen. */
+    private fun faces(theme: Theme): Map<String, Face> {
+        val all = apps.all
+        if (facesOf !== all) {
+            // Looking up which app does what takes a moment, so remember it until apps come or go.
+            val found = HashMap<String, String>()
+            for (role in Apps.ROLES) apps.find(role)?.let { found[role] = it.key }
+            roles = found
+            facesOf = all
+        }
+        val faces = HashMap<String, Face>()
+        for (slot in theme.home.slots) {
+            val drawing = theme.glyphs[slot.icon ?: continue] ?: continue
+            // An app that was picked for this drawing comes before the one the phone suggests.
+            val picked = places.at(slot.app) as? Content.App
+            val key = picked?.takeIf { it.drawing == slot.app }?.key ?: roles[slot.app] ?: continue
+            if (key !in faces) faces[key] = Face(slot.app, drawing, slot.rgb)
+        }
+        return faces
+    }
+
+    /** An app the way the list shows it: with the theme's drawing if it has one. */
+    private fun asContent(app: AppEntry) = Content.App(app.key, drawer.faces[app.key]?.role)
 
     /** One home page as places. [inside] gets what is shown at each of them. */
     private fun board(theme: Theme, page: Int, inside: HashMap<Slot, Shown?> = HashMap()): Board {
-        for (slot in theme.home.slots(page)) inside[slot] = shown(theme, places.at(slot.app))
-        return Board(theme.home, page, { places.at(it.app) }) { inside[it] != null }
+        val loose = Board.loose(theme.home, page, places, theme.radius)
+        for (slot in theme.home.slots(page) + loose) inside[slot] = shown(theme, places.at(slot.app))
+        return Board(theme.home, page, { places.at(it.app) }, loose, theme.radius) { inside[it] != null }
     }
 
     /** Works out the name, picture and app for something on the home screen. Null means the place is free. */
@@ -541,12 +663,18 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
                     text.show(ready.stage, ready.fonts, a)
                     text.empty = ready.empty
                     if (!pager.moving) text.page = pager.page
+                    drawer.faces = ready.faces
                     showWidgets()
                     frontsSoon()
                     if (sameTheme) {
+                        drawer.refresh()
                         notesChanged()
                         done(null)
                         return@post
+                    }
+                    greet(0f)
+                    if (ready.stage.theme.glassSource?.let { GlassRenderer.isNew(it) } == false) {
+                        say("This theme's glass.glsl was made for an older Droplet, so you see the usual glass.")
                     }
                     layer.color = a.textColor
                     ghost.style(a, ready.stage.theme.radius * surface.width / unit / ready.stage.theme.home.width)
@@ -559,6 +687,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
                     menu.style(a, ready.fonts)
                     whisper.style(a)
                     switches = null
+                    sliders.clear()
                     colorStatus()
                     showBackdrop()
                     ui.removeCallbacks(warmUp)
@@ -570,6 +699,8 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
                         settings.edit().putBoolean("starting", false).apply()
                         // The apps may have been read before this theme was on screen.
                         appsChanged()
+                        laterPicture?.let { tryPicture(it) }
+                        laterPicture = null
                         if (crashes.stopped) ui.postDelayed({ explainCrash() }, 1200) else welcome()
                     }
                 } else {
@@ -581,19 +712,25 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         wake()
     }
 
+    /** The setting for the glass counts for the pages too. */
+    private fun setPageGlass() {
+        Where.glass = pageGlass?.takeIf { renderer.quality > 0 }
+        pageGlass?.full = renderer.quality == 2
+    }
+
     private fun showBackdrop() {
         val color = current?.stage?.theme?.panelColor ?: return
-        for (page in pages) if (page !== folder) page.setBackdrop(backdrop, color)
+        for (page in pages) if (page !== folder) page.setBackdrop(backdrop, color, art?.theme)
     }
 
     /** Prepares the pages while nothing happens, so the first swipe does not stutter. */
     private val warmUp = Runnable {
         if (!onScreen || pages.any { it.visibility == View.VISIBLE }) return@Runnable
+        art?.theme?.let { theme -> Where.glass?.let { glass -> root.warm = { glass.warm(it, theme) } } }
         val nothing = Canvas(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888))
         fillPanel(true)
         panel.page.draw(nothing)
         drawer.prepare("") { open(it, null) }
-        drawer.warmUp(nothing)
         widgetPage.prepare()
     }
 
@@ -643,9 +780,11 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         status.style(art, if (art.theme.darkStatusIcons && !onPage) GlassArt.alpha(0x101418, 0.85f) else art.textColor)
     }
 
-    override fun onBackdrop(picture: Bitmap) {
+    override fun onBackdrop(soft: Bitmap, sharp: Bitmap) {
         ui.post {
-            backdrop = picture
+            backdrop = soft
+            pageGlass?.wallpaper(soft, sharp)
+            if (LockWatch.isOn(this)) keepForLock()
             showBackdrop()
         }
     }
@@ -671,6 +810,165 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         }
     }
 
+    // ---- wallpapers ----
+
+    /** The picture you are trying as a wallpaper at the moment. */
+    @Volatile private var trying: OwnPicture? = null
+
+    private fun wallpaperPage() = work {
+        val now = current?.stage?.theme ?: return@work
+        val others = themes.ids().filter { it != now.id }.mapNotNull { id ->
+            try { id to themes.read(themes.files(id)).name } catch (e: ThemeProblem) { null }
+        }
+        val small = if (wallpapers.hasOwn) wallpapers.thumbnail() else null
+        ui.post {
+            val art = art ?: return@post
+            val choice = wallpapers.choice
+            val rows = arrayListOf(
+                Row(if (wallpapers.hasOwn) "Choose another picture" else "Choose a picture", "From your gallery", "gallery") { pickPicture() }
+            )
+            if (wallpapers.hasOwn) {
+                val active = choice == Wallpapers.OWN
+                rows.add(Row("Your picture", if (active) "" else "The one you used before", "gallery", icon = { small }, checked = active) {
+                    if (!active) useWallpaper(Wallpapers.OWN)
+                })
+                rows.add(Row("Adjust your picture", "Move, zoom, blur or darken it", "pencil") { adjustPicture() })
+            }
+            val ready = arrayListOf(
+                Row("${now.name}'s wallpaper", "Comes with this theme", "palette", checked = choice.isEmpty() || choice == now.id) {
+                    useWallpaper("")
+                }
+            )
+            for ((id, name) in others) {
+                ready.add(Row("$name's wallpaper", "", "palette", checked = choice == id) { useWallpaper(id) })
+            }
+            openSheet(
+                listOf(
+                    HeaderBlock(art, "Wallpaper") { sheet.close() }, RowsBlock(art, rows, 0), RowsBlock(art, ready, 1), SpaceBlock(16f)
+                ), true
+            )
+        }
+    }
+
+    private fun useWallpaper(choice: String) {
+        wallpapers.choice = choice
+        sheet.close()
+        dressAgain()
+    }
+
+    /** Reads the theme again, with the wallpaper that is chosen now. */
+    private fun dressAgain(then: (worked: Boolean) -> Unit = {}) = work {
+        val id = current?.stage?.theme?.id ?: return@work
+        val ready = try {
+            prepare(themes.files(id))
+        } catch (e: ThemeProblem) {
+            ui.post {
+                tell(e.message)
+                then(false)
+            }
+            return@work
+        }
+        ui.post {
+            show(ready) { problem ->
+                tell(problem)
+                then(problem == null)
+            }
+        }
+    }
+
+    /** Asks the phone for a picture. Droplet only ever sees the one you choose, so it needs no permission. */
+    private fun pickPicture() {
+        val ways = ArrayList<Intent>()
+        if (Build.VERSION.SDK_INT >= 33) ways.add(Intent(MediaStore.ACTION_PICK_IMAGES).setType("image/*"))
+        for (action in listOf(Intent.ACTION_GET_CONTENT, Intent.ACTION_OPEN_DOCUMENT)) {
+            ways.add(Intent(action).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE))
+        }
+        for (way in ways) {
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(way, PICTURE)
+                return
+            } catch (e: RuntimeException) {
+                // This phone has no such page, so ask in the next way.
+            }
+        }
+        say("No app on this phone can show your pictures.")
+    }
+
+    /** A picture that was chosen while Droplet was not even running, because the phone needed its memory. */
+    private var laterPicture: Uri? = null
+
+    private fun tryPicture(uri: Uri) {
+        if (current == null) {
+            laterPicture = uri
+            return
+        }
+        sheet.close(true)
+        say("Opening your picture")
+        work {
+            val theme = current?.stage?.theme ?: return@work
+            val picture = try {
+                wallpapers.open(uri, Wallpapers.brightness(theme.textColor) > 0.5f, surface.width / surface.height.toFloat())
+            } catch (e: IOException) {
+                null
+            } catch (e: RuntimeException) {
+                null
+            }
+            ui.post { if (picture != null) edit(picture) else say("This picture could not be opened.") }
+        }
+    }
+
+    private fun adjustPicture() = work {
+        val picture = wallpapers.own()
+        ui.post { if (picture != null) edit(picture) else say("Your picture is gone. Choose another one.") }
+    }
+
+    /** Puts a picture behind the home screen for now, and lets you move it until you like it. */
+    private fun edit(picture: OwnPicture) {
+        sheet.close()
+        trying = picture
+        renderer.trial = null
+        renderer.trying = true
+        dressAgain { worked ->
+            val art = art
+            if (trying !== picture) return@dressAgain
+            if (!worked) {
+                // The wallpaper before is still there, and the message says why.
+                trying = null
+                renderer.trying = false
+                return@dressAgain
+            }
+            if (art == null || !onScreen) return@dressAgain stopTrying()
+            whisper.hide()
+            editor.open(picture, art) { look ->
+                trying = null
+                if (look == null) {
+                    stopTrying()
+                    return@open
+                }
+                work {
+                    val kept = try {
+                        wallpapers.keep(picture.with(look))
+                        true
+                    } catch (e: IOException) {
+                        false
+                    }
+                    ui.post {
+                        stopTrying()
+                        if (!kept) say("The phone could not save the picture. Is its storage full?")
+                    }
+                }
+            }
+        }
+    }
+
+    /** Back to the wallpaper that is chosen now. */
+    private fun stopTrying() {
+        trying = null
+        renderer.trying = false
+        dressAgain { renderer.trial = null }
+    }
+
     /** A theme arrived from the computer. Runs on the live-edit thread; the answer goes back to the computer. */
     private fun receive(id: String, files: Map<String, ByteArray>): String {
         if (!onScreen) throw ThemeProblem("phone", "open the Droplet home screen, then save again")
@@ -690,7 +988,8 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             themes.save(id, files)
             settings.edit().putString("theme", id).apply()
             ui.post { tell(null) }
-            return "${ready.stage.theme.name} is on the phone (${SystemClock.elapsedRealtime() - began} ms)"
+            val note = if (ready.stage.theme.isDressed) ", with the wallpaper you chose there" else ""
+            return "${ready.stage.theme.name} is on the phone$note (${SystemClock.elapsedRealtime() - began} ms)"
         } catch (e: ThemeProblem) {
             ui.post { tell(e.message) }
             throw e
@@ -836,6 +1135,50 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         settings.edit().putInt("pages", pageCount).apply()
     }
 
+    /** Whether icons and widgets may lie anywhere, or only in the theme's places. */
+    private var freely = true
+
+    private fun hasLoose(page: Int) = places.loose(page).isNotEmpty()
+
+    /** Moves everything on a page that lies between the theme's places into the nearest ones that are free. */
+    private fun lineUp(page: Int) {
+        val theme = current?.stage?.theme ?: return
+        if (apps.all.isEmpty()) return
+        val before = HashMap<String, Pair<Content, Spot?>>()
+        val spots = places.loose(page).toMap()
+        fun remember(name: String) { if (name !in before) before[name] = places.at(name) to spots[name] }
+        var left = 0
+        // Widgets need the most room, so they go first.
+        val things = Board.loose(theme.home, page, places, theme.radius)
+            .sortedWith(Comparator { a, b ->
+                val wa = if (places.at(a.app) is Content.Widget) 0 else 1
+                val wb = if (places.at(b.app) is Content.Widget) 0 else 1
+                if (wa != wb) wa - wb else a.y.compareTo(b.y)
+            })
+        for (slot in things) {
+            val content = places.at(slot.app)
+            val board = board(theme, page)
+            val own = board.slots.firstOrNull { it.app == slot.app }
+            val to = if (content is Content.Widget) board.nearest(slot.x, slot.y, content.wide, content.tall, own)
+            else board.placesWithout(own).filter { !it.dock }.minByOrNull { hypot(it.x - slot.x, it.y - slot.y) }
+            if (to == null) {
+                left++
+                continue
+            }
+            remember(slot.app)
+            remember(to.app)
+            places.put(slot.app, Content.Empty)
+            places.put(to.app, content)
+        }
+        appsChanged()
+        val undo = {
+            for ((name, was) in before) was.second?.let { places.place(name, was.first, it) } ?: places.put(name, was.first)
+            appsChanged()
+        }
+        if (before.isEmpty()) say("There is no free place in the rows.")
+        else say(if (left > 0) "Lined up what fits" else "Everything is in line", "Undo", undo)
+    }
+
     private fun goTo(page: Int) {
         if (check.running) return
         whisper.hide()
@@ -910,23 +1253,32 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         if (changed) appsChanged()
     }
 
-    private fun appMenu(app: AppEntry, x: Float, y: Float, outline: Int) {
-        val art = art ?: return
-        val tile = Tile(app.label, { apps.icon(app) }, null, Theme.CLEAR)
-        popup(
-            app.label,
-            choices = listOf(
-                Choice("Put on home screen", "home") {
-                    if (putInFreePlace(Content.App(app.key, null), app.label)) drawer.close()
-                    else say("Your home pages are full. Remove an icon, or hold one icon over another to make a folder.")
-                },
-                Choice("App info", "info") { appDetails(app) },
-                Choice("Uninstall", "trash") {
-                    startSafely(Intent(Intent.ACTION_DELETE, Uri.parse("package:${app.component.packageName}")))
-                }
-            ),
-            anchor = MenuCard.Anchor(x, y, 35f), keep = { c -> art.tile(c, tile, x, y, outline, 36f) }
-        )
+    private fun appMenu(app: AppEntry, x: Float, y: Float, radius: Float) = dropletMenu(
+        app.label,
+        listOf(
+            Choice("Put on home screen", "home") {
+                if (putInFreePlace(asContent(app), app.label)) drawer.close()
+                else say("Your home pages are full. Remove an icon, or hold one icon over another to make a folder.")
+            },
+            Choice("App info", "info") { appDetails(app) },
+            Choice("Uninstall", "trash") {
+                startSafely(Intent(Intent.ACTION_DELETE, Uri.parse("package:${app.component.packageName}")))
+            }
+        ), x, y, radius
+    )
+
+    /** A menu for a droplet of the real glass. A sharp piece of it stays on top of the blur, so the held icon stands out. */
+    private fun dropletMenu(title: String, choices: List<Choice>, x: Float, y: Float, radius: Float) {
+        val turn = ++menuTurn
+        val half = radius * 1.42f
+        frost.piece((x * unit).toInt(), (y * unit).toInt(), (half * unit).toInt()) { piece ->
+            if (turn != menuTurn) return@piece
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+            popup(
+                title, choices = choices, anchor = MenuCard.Anchor(x, y, radius),
+                keep = piece?.let { b -> { c: Canvas -> c.drawBitmap(b, null, RectF(x - half, y - half, x + half, y + half), paint) } }
+            )
+        }
     }
 
     private fun startSafely(intent: Intent) {
@@ -953,7 +1305,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         folder.growFrom(d.homeX * unit, d.homeY * unit)
         frost.take { picture ->
             if (!onScreen) return@take
-            folder.setBackdrop(picture ?: backdrop, tint)
+            folder.setBackdrop(picture ?: backdrop, tint, art?.theme)
             folder.open()
         }
     }
@@ -1076,10 +1428,13 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
                     block.update(controls.list(buttonOrder(spec)))
                     blocks.add(block)
                 }
-                "brightness" -> blocks.add(SliderBlock(art, "sun", controls.brightness) {
-                    if (controls.canWrite()) controls.brightness = it else askToWrite()
-                })
-                "volume" -> blocks.add(SliderBlock(art, "volume", controls.volume) { controls.volume = it })
+                // These stay too, so what is in them can sway.
+                "brightness" -> blocks.add(sliders.getOrPut(item) {
+                    SliderBlock(art, "sun", controls.brightness) { if (controls.canWrite()) controls.brightness = it else askToWrite() }
+                }.also { it.update(controls.brightness) })
+                "volume" -> blocks.add(sliders.getOrPut(item) {
+                    SliderBlock(art, "volume", controls.volume) { controls.volume = it }
+                }.also { it.update(controls.volume) })
                 "music" -> if (allowed) music.song()?.let { song -> blocks.add(MusicBlock(art, song) { pressMusic(song, it) }) }
                 "notifications" -> if (allowed) addNotes(art, blocks) else blocks.add(askForNotes(art))
             }
@@ -1398,18 +1753,23 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         val y = event.y / unit
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                renderer.light.press(x, y)
                 touch.width = surface.width / unit
                 touch.height = surface.height / unit
                 touch.down(x, y)
                 ui.removeCallbacks(rest)
                 ui.postDelayed(rest, ViewConfiguration.getLongPressTimeout().toLong().coerceAtMost(HomeTouch.HOLD))
             }
-            MotionEvent.ACTION_MOVE -> touch.move(x, y, event.eventTime)
+            MotionEvent.ACTION_MOVE -> {
+                renderer.light.move(x, y)
+                touch.move(x, y, event.eventTime)
+            }
             MotionEvent.ACTION_UP -> touch.up(x, y, event.eventTime)
             MotionEvent.ACTION_CANCEL -> touch.cancel()
             // The first finger left while another one is still down.
             MotionEvent.ACTION_POINTER_UP -> if (event.actionIndex == 0) touch.cancel()
         }
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) renderer.light.letGo()
         if (!touch.waiting) ui.removeCallbacks(rest)
         wake()
         return true
@@ -1529,12 +1889,14 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         override fun ghost(load: Carry.Load?, x: Float, y: Float) = if (load == null) ghost.hide() else ghost.show(load, x, y)
 
         override fun guest(page: HomePage, load: Carry.Load) {
-            load.picture?.let { renderer.guest(page, IconSheet.single(it)) }
+            load.picture?.let { renderer.guest(page, IconSheet.cell(it)) }
         }
 
         override fun rings(slots: List<Slot>) {
             text.rings = slots
         }
+
+        override val freely get() = this@HomeActivity.freely
 
         override fun addPage(then: () -> Unit): Boolean {
             if (pageCount >= Pager.MOST) return false
@@ -1651,8 +2013,22 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             val page = pager.aim
             val board = board(theme, page)
             val block = board(theme, item.page).blocks.firstOrNull { it.slot.app == item.slot } ?: return layer.settle(item)
-            val to = board.nearest(left / by.first, top / by.second, block.wide, block.tall, block.slot.takeIf { page == item.page })
-            if (to == null) {
+            val own = board.slots.firstOrNull { it.app == item.slot }
+            val x = left / by.first
+            val y = top / by.second
+            val goal = if (freely) board.settle(x, y, block.wide, block.tall, own)
+            else board.nearest(x, y, block.wide, block.tall, own)?.let { Board.Goal(it, it.x, it.y) }
+            val to = goal?.slot
+            // A widget that already lies loose on this page keeps its name.
+            val name = if (goal == null || to != null) null
+            else item.slot.takeIf { own?.loose == true } ?: places.newLoose(page)
+            if (goal != null && name != null) {
+                val home = theme.home
+                val slot = Slot(name, null, null, Theme.CLEAR, goal.x, goal.y, false, group = Home.LOOSE)
+                layer.settle(WidgetLayer.Item(name, page, item.id, onScreen(board.box(slot, block.wide, block.tall), by)))
+                places.put(item.slot, Content.Empty)
+                places.place(name, Content.Widget(item.id, block.wide, block.tall), Spot(goal.x / home.width, goal.y / home.height, 0))
+            } else if (to == null) {
                 layer.settle(item)
                 if (page != item.page) {
                     say("There is no room for this widget here.")
@@ -1674,8 +2050,11 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
 
         override fun stretched(item: WidgetLayer.Item, box: RectF) {
             val (_, slot, wide, tall) = fit(item, box) ?: return
+            val widget = Content.Widget(item.id, wide, tall)
             places.put(item.slot, Content.Empty)
-            places.put(slot.app, Content.Widget(item.id, wide, tall))
+            val home = current?.stage?.theme?.home
+            if (slot.loose && home != null) places.place(slot.app, widget, Spot(slot.x / home.width, slot.y / home.height, 0))
+            else places.put(slot.app, widget)
             appsChanged()
         }
     }
@@ -1779,19 +2158,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         }
         if (places.isChanged(slot) && !slot.startsWith(Home.PAGE)) choices.add(Choice("Use the theme's app", "undo") { put(slot, Content.Role(slot)) })
         choices.add(Choice("Remove", "trash") { remove(slot, d.icon.label) })
-        val turn = ++menuTurn
-        val half = d.radius * 1.42f
-        val x = d.homeX
-        val y = d.homeY
-        // A sharp piece of the real glass stays on top of the blur, so the held icon stands out.
-        frost.piece((x * unit).toInt(), (y * unit).toInt(), (half * unit).toInt()) { piece ->
-            if (turn != menuTurn) return@piece
-            val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-            popup(
-                d.icon.label, choices = choices, anchor = MenuCard.Anchor(x, y, d.radius),
-                keep = piece?.let { b -> { c: Canvas -> c.drawBitmap(b, null, RectF(x - half, y - half, x + half, y + half), paint) } }
-            )
-        }
+        dropletMenu(d.icon.label, choices, d.homeX, d.homeY, d.radius)
     }
 
     private fun homeMenu(x: Float, y: Float) {
@@ -1800,13 +2167,15 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             Choice("Add an app", "plus") {
                 drawer.open("Choose an app", false) { app ->
                     drawer.close()
-                    if (!putInFreePlace(Content.App(app.key, null), app.label)) say("Your home pages are full.")
+                    if (!putInFreePlace(asContent(app), app.label)) say("Your home pages are full.")
                 }
             },
             Choice("Add a widget", "widgets") { addWidget() }
         )
         if (pageCount < Pager.MOST) choices.add(Choice("Add a page", "pages") { addPage() })
         if (here > 0) choices.add(Choice("Remove this page", "trash") { removePage(here) })
+        if (hasLoose(here)) choices.add(Choice("Line up this page", "app") { lineUp(here) })
+        choices.add(Choice("Wallpaper", "gallery") { wallpaperPage() })
         choices.add(Choice("Change theme", "palette") { themePage() })
         choices.add(Choice("Droplet settings", "settings") { settingsPage() })
         popup("", choices = choices, anchor = MenuCard.Anchor(x, y, 4f))
@@ -1840,7 +2209,16 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         val art = art ?: return
         val look = listOf(
             Row("Theme", glyph = "palette", value = art.theme.name) { themePage() },
-            Row("Glass", QUALITY_NOTES[renderer.quality], "drop", value = QUALITIES[renderer.quality]) { qualityPage() },
+            Row("Wallpaper", glyph = "gallery", value = if (wallpapers.choice == Wallpapers.OWN) "Your picture" else "") { wallpaperPage() },
+            Row("Glass", "How clear it is, and how its light moves", "drop", value = CLARITIES[renderer.clarity]) { glassPage() },
+            Row(
+                "Icons and widgets", if (freely) "Drop them anywhere" else "They stay in rows", "app", value = if (freely) "Anywhere" else "In rows"
+            ) {
+                freely = !freely
+                settings.edit().putBoolean("freely", freely).apply()
+                settingsPage(false)
+            },
+            Row("Lock screen", "Your wallpaper and Droplet's own page", "lock", value = if (LockWatch.isOn(this)) "Droplet" else "Phone") { lockPage() },
             Row(
                 "Status bar", if (ownBar) "Droplet draws it" else "The phone draws it", "bar", value = if (ownBar) "Droplet" else "Phone"
             ) {
@@ -1863,7 +2241,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         )
         val rest = arrayListOf(
             Row("Put all icons back", glyph = "undo") { confirmReset() },
-            Row("Speed test", "Takes about 30 seconds", "speed") {
+            Row("Speed test", "Takes about 40 seconds", "speed") {
                 sheet.close()
                 check.start(::about)
             }
@@ -1875,6 +2253,104 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
                 RowsBlock(art, rest, 2), SpaceBlock(16f)
             ), fresh
         )
+    }
+
+    // ---- the lock screen ----
+
+    /** You were sent to Android's settings to allow the lock page. */
+    private var wantsLock = false
+
+    private fun lockPage(fresh: Boolean = true) {
+        val art = art ?: return
+        val on = LockWatch.isOn(this)
+        val own = arrayListOf(
+            Row("Droplet's lock page", "Time, notifications and music on glass", "lock", value = if (on) "On" else "Off") { switchLock(!on) }
+        )
+        if (on) {
+            val texts = LockWatch.showsTexts(this)
+            own.add(Row("Message text", if (texts) "Anyone can read it" else "Only the app and how many", "messages", value = if (texts) "Shown" else "Hidden") {
+                LockWatch.showTexts(this, !texts)
+                lockPage(false)
+            })
+            own.add(Row("Look at it now", "Swipe up to come back", "play") { startSafely(LockWatch.intent(this)) })
+            own.add(Row("It does not appear?", "Your phone may have two more switches for it", "info") { explainLock() })
+        }
+        val picture = listOf(
+            Row("Put this wallpaper there", "On the phone's own lock screen", "gallery") { wallpaperToLock() }
+        )
+        openSheet(
+            listOf(
+                HeaderBlock(art, "Lock screen") { sheet.close() }, RowsBlock(art, own, 0), RowsBlock(art, picture, 1), SpaceBlock(16f)
+            ), fresh
+        )
+    }
+
+    private fun switchLock(on: Boolean) {
+        if (!on) {
+            LockWatch.turn(this, false)
+            lockPage(false)
+            return
+        }
+        if (!LockWatch.mayOpen(this)) {
+            popup(
+                "One permission first",
+                "The page has to open while another app is in front, and Android calls that \"Display over other apps\". " +
+                    "Allow it for Droplet, then come back.",
+                buttons = listOf(Choice("Open the page") {
+                    wantsLock = true
+                    startSafely(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                }, Choice("Cancel"))
+            )
+            return
+        }
+        keepForLock { worked ->
+            if (!worked) {
+                say("The phone could not save the wallpaper for it.")
+                return@keepForLock
+            }
+            LockWatch.turn(this, true)
+            if (sheet.isOpen) lockPage(false)
+            explainLock()
+        }
+    }
+
+    private fun explainLock() = popup(
+        "Droplet's lock page",
+        "Turn the screen off and on to see it. It lies over the phone's own lock screen, so your PIN and fingerprint stay as they are.\n" +
+            "If the usual lock screen still shows, open App info, then Permissions, and allow \"Display on lock screen\" and " +
+            "\"Background pop-ups\". Vivo and Realme phones have such switches.",
+        buttons = listOf(Choice("App info") { startSafely(ownDetails()) }, Choice("Done"))
+    )
+
+    /** Saves the wallpaper as it is on screen, for the lock page. */
+    private fun keepForLock(then: (Boolean) -> Unit = {}) {
+        renderer.copyWallpaper { picture ->
+            work {
+                val worked = try {
+                    LockWatch.keep(this, picture)
+                    true
+                } catch (e: IOException) {
+                    false
+                }
+                ui.post { then(worked) }
+            }
+        }
+        wake()
+    }
+
+    private fun wallpaperToLock() {
+        renderer.copyWallpaper { picture ->
+            work {
+                val worked = try {
+                    WallpaperManager.getInstance(this).setBitmap(picture, null, true, WallpaperManager.FLAG_LOCK) != 0
+                } catch (e: Exception) {
+                    // Some phones keep their lock screen for their own themes.
+                    false
+                }
+                ui.post { say(if (worked) "It is on your lock screen now." else "This phone does not let apps change its lock screen.") }
+            }
+        }
+        wake()
     }
 
     /** Lets you pick the buttons of the first two rows, in the order you tap them. */
@@ -1910,18 +2386,38 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         openSheet(blocks, fresh)
     }
 
-    private fun qualityPage() {
+    private fun glassPage(fresh: Boolean = true) {
         val art = art ?: return
+        val look = (0..2).map { c ->
+            Row(CLARITIES[c], CLARITY_NOTES[c], checked = renderer.clarity == c) {
+                renderer.clarity = c
+                settings.edit().putInt("clarity", c).apply()
+                wake()
+                glassPage(false)
+            }
+        }
         // Best first, stored as 2, 1, 0.
-        val rows = listOf(2, 1, 0).map { q ->
+        val detail = listOf(2, 1, 0).map { q ->
             Row(QUALITIES[q], QUALITY_NOTES[q], checked = renderer.quality == q) {
                 renderer.quality = q
                 settings.edit().putInt("quality", q).apply()
+                setPageGlass()
                 wake()
-                settingsPage(false)
+                glassPage(false)
             }
         }
-        openSheet(listOf(HeaderBlock(art, "Glass") { sheet.close() }, RowsBlock(art, rows, 0)), true)
+        val blocks = arrayListOf(HeaderBlock(art, "Glass") { sheet.close() }, RowsBlock(art, look, 0))
+        if (tilt.works) blocks.add(RowsBlock(art, listOf(
+            Row("Light follows the phone", "Tilt it, and the edges shine on another side", "rotate", value = if (followsPhone) "On" else "Off") {
+                followsPhone = !followsPhone
+                settings.edit().putBoolean("followsPhone", followsPhone).apply()
+                if (followsPhone) tilt.start() else tilt.stop()
+                glassPage(false)
+            }
+        ), 1))
+        blocks.add(RowsBlock(art, detail, 2))
+        blocks.add(SpaceBlock(16f))
+        openSheet(blocks, fresh)
     }
 
     private fun confirmReset() = popup(
@@ -1930,6 +2426,10 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             for (slot in current?.stage?.theme?.home?.slots.orEmpty()) {
                 (places.at(slot.app) as? Content.Widget)?.let { widgets.delete(it.id) }
                 places.put(slot.app, Content.Role(slot.app))
+            }
+            for ((name, _) in places.loose(0)) {
+                (places.at(name) as? Content.Widget)?.let { widgets.delete(it.id) }
+                places.place(name, Content.Empty, Spot(0f, 0f, 0))
             }
             appsChanged()
             sheet.close()
@@ -2123,13 +2623,18 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     }
 
     private fun about() = String.format(
-        Locale.US, "%s\n%d x %d at %.0f Hz, $VERSION", gpu, surface.width, surface.height, renderer.refreshHz
+        Locale.US, "%s\n%d x %d at %.0f Hz, $VERSION\nPages: %s", gpu, surface.width, surface.height, renderer.refreshHz,
+        if (Where.glass != null) "live glass" else if (renderer.quality == 0) "flat, as set" else "flat. $pageProblem"
     )
+
+    /** Why the pages have no live glass, for the speed test's report. */
+    private var pageProblem = "It needs Android 13"
 
     // ---- drawing ----
 
     /** Draw only while something moves, so a still home screen costs no battery. */
     private fun wake() {
+        if (drawer.leads) return drawer.nudge()
         if (surface.renderMode != GLSurfaceView.RENDERMODE_CONTINUOUSLY) {
             surface.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
@@ -2157,7 +2662,9 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             // A touch or a new theme may have arrived after the last frame, so look again before resting.
             val scene = scene()
             val still = scene == null || synchronized(scene) { !scene.active }
-            if (still && !renderer.waiting && !renderer.busy && !pager.moving && !check.running) surface.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+            if (still && !renderer.waiting && !renderer.light.waiting && !renderer.busy && !pager.moving && !check.running) {
+                surface.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+            }
         }
     }
 
@@ -2182,11 +2689,17 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     }
 
     companion object {
-        private const val VERSION = "Droplet 0.7.2"
+        private const val VERSION = "Droplet 0.10"
         private const val COLUMNS = 4
-        private const val FIRST = "monsoon"
+
+        /** Tells the answer with a picture from the answers for widgets. */
+        private const val PICTURE = 73
+        /** The theme of a fresh start. */
+        const val FIRST = "monsoon"
         private const val FIRST_NAME = "Monsoon"
+        private val CLARITIES = arrayOf("Clear", "Theme", "Frosted")
+        private val CLARITY_NOTES = arrayOf("More of the wallpaper shows", "The way the theme has it", "Softer, and easier to read on")
         private val QUALITIES = arrayOf("Flat", "Lite", "Full")
-        private val QUALITY_NOTES = arrayOf("No bending, for slow phones", "Bending glass", "Bending glass with rainbow edges")
+        private val QUALITY_NOTES = arrayOf("No bending, for slow phones", "It bends what is behind it", "With rainbow edges as well")
     }
 }

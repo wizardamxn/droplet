@@ -39,6 +39,8 @@ class WidgetPage(private val activity: Activity, private val widgets: Widgets) :
         column.setPadding(px(20), px(6), px(20), px(24))
         val scroller = ScrollView(activity)
         scroller.isVerticalScrollBarEnabled = false
+        // What lies behind the glass stays in place while the list moves.
+        scroller.setOnScrollChangeListener { _, _, _, _, _ -> if (Where.glass != null) relight() }
         scroller.addView(column, ViewGroup.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         outer.addView(scroller, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         addView(outer, LayoutParams(MATCH_PARENT, MATCH_PARENT))

@@ -28,6 +28,8 @@ class GlassMenu(private val activity: Activity) : FrameLayout(activity) {
     private val picture = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val whole = RectF()
     private val shade = Paint()
+    private val light = TouchLight()
+    private val ground = Ground()
     private val grow = Spring(420f, 0.74f)
     private val fade = Spring(520f, 1f)
     private var art: GlassArt? = null
@@ -167,7 +169,8 @@ class GlassMenu(private val activity: Activity) : FrameLayout(activity) {
         val a = grow.advance(ms, 0.002f)
         val b = fade.advance(ms, 0.004f)
         input.alpha = fade.value.coerceIn(0f, 1f)
-        if (a || b) postInvalidateOnAnimation()
+        val lit = light.advance(ms)
+        if (a || b || lit) postInvalidateOnAnimation()
         if (!b && fade.goal == 0f) post { if (fade.goal == 0f) gone() }
     }
 
@@ -184,17 +187,35 @@ class GlassMenu(private val activity: Activity) : FrameLayout(activity) {
         canvas.drawRect(whole, shade)
         canvas.save()
         canvas.scale(unit, unit)
+        val glass = Where.glass?.takeIf { canvas.isHardwareAccelerated }
+        ground.soft = frost ?: glass?.plain
+        // Without a picture of the screen, the wallpaper stands in for it.
+        ground.shade = GlassArt.alpha(art.theme.panelColor, if (frost == null) 0.50f else 0.34f)
+        fun lay(zoom: Float, x: Float, y: Float): Boolean {
+            ground.zoom = zoom
+            ground.x = x * (1f - zoom)
+            ground.y = y * (1f - zoom)
+            return glass != null && glass.begin(ground, art.theme, width / unit, height / unit, 0f, 0f)
+        }
+        var shining = false
         keep?.let {
             canvas.saveLayerAlpha(0f, 0f, width / unit, height / unit, (f * 255).toInt())
+            shining = lay(1f, 0f, 0f)
             it(canvas)
+            glass?.end()
             canvas.restore()
         }
         val s = 0.42f + 0.58f * grow.value
         canvas.saveLayerAlpha(0f, 0f, width / unit, height / unit, (f * 255).toInt())
         canvas.scale(s, s, c.fromX, c.fromY)
+        if (lay(s, c.fromX, c.fromY)) shining = true
+        val live = glass?.on == true
         c.draw(canvas)
+        glass?.end()
+        if (!live) light.light(canvas) { c.draw(it) }
         canvas.restore()
         canvas.restore()
+        if (shining) postInvalidateOnAnimation()
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -204,10 +225,24 @@ class GlassMenu(private val activity: Activity) : FrameLayout(activity) {
         val x = event.x / unit
         val y = event.y / unit
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> if (c.press(x, y)) invalidate()
+            MotionEvent.ACTION_DOWN -> {
+                light.press(x, y)
+                Where.glass?.light?.press(x, y)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                light.move(x, y, false)
+                Where.glass?.light?.move(x, y)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                light.letGo()
+                Where.glass?.light?.letGo()
+            }
+        }
+        invalidate()
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> c.press(x, y)
             MotionEvent.ACTION_UP -> {
                 val choice = c.choose(x, y)
-                invalidate()
                 if (choice != null) {
                     performClick()
                     pick(choice)
@@ -216,10 +251,7 @@ class GlassMenu(private val activity: Activity) : FrameLayout(activity) {
                     onMiss()
                 }
             }
-            MotionEvent.ACTION_CANCEL -> {
-                c.press(-1f, -1f)
-                invalidate()
-            }
+            MotionEvent.ACTION_CANCEL -> c.press(-1f, -1f)
         }
         return true
     }

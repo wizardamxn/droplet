@@ -34,8 +34,16 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
     private val picture = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val shape = Path()
     private val box = RectF()
+    private val capsule = FloatArray(8)
 
     val textColor: Int get() = theme.textColor
+
+    /** The live glass, if there is some for what is being drawn on [c]. */
+    private fun live(c: Canvas) = Where.glass?.takeIf { it.on && c.isHardwareAccelerated }
+
+    private val panelRgb = theme.panelColor.let {
+        floatArrayOf((it shr 16 and 255) / 255f, (it shr 8 and 255) / 255f, (it and 255) / 255f)
+    }
 
     /** Dark enough to read on a white droplet. */
     val inkColor: Int = theme.panelColor or (255 shl 24)
@@ -55,13 +63,41 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
     /** Writes one line, shortened with "…" if it is wider than [room]. [y] is the baseline. */
     fun text(
         c: Canvas, text: String, x: Float, y: Float, size: Float, weight: Int,
-        room: Float = 10_000f, align: Paint.Align = Paint.Align.LEFT, color: Int = textColor
+        room: Float = 10_000f, align: Paint.Align = Paint.Align.LEFT, color: Int = textColor, shadow: Boolean = false
     ) {
         prepare(size, weight)
         words.color = color
         words.textAlign = align
+        if (shadow) words.setShadowLayer(5f, 0f, 1f, theme.shadowColor)
         c.drawText(shorten(text, room), x, y, words)
+        if (shadow) words.clearShadowLayer()
     }
+
+    /** The font in a weight from 100 to 900. */
+    fun faceOf(weight: Int): Typeface = faces.getOrPut(weight) { face(weight) }
+
+    /**
+     * Large glass writing, centred on [cx] with its line at [y]. Without live glass it is plain. Making the glass for
+     * new words takes a moment, so this is for a few that rarely change, like a clock.
+     */
+    fun writing(c: Canvas, text: String, cx: Float, y: Float, size: Float, weight: Int) {
+        val glass = live(c)
+        if (glass == null) {
+            text(c, text, cx, y, size, 300, align = Paint.Align.CENTER, shadow = true)
+            return
+        }
+        val key = "$text $size $weight"
+        val made = relief?.takeIf { reliefOf == key } ?: Relief.of(text, faceOf(weight), size, width(text, size, weight), size * 0.80f).also {
+            relief = it
+            reliefOf = key
+        }
+        val rgb = floatArrayOf((textColor shr 16 and 255) / 255f, (textColor shr 8 and 255) / 255f, (textColor and 255) / 255f)
+        glass.writing(c, made, cx - made.width / 2f, y - size * 0.80f - Relief.ROOM, rgb, 0.44f)
+    }
+
+    private var relief: Relief? = null
+    private var reliefOf = ""
+
 
     private fun shorten(text: String, room: Float): String {
         if (words.measureText(text) <= room) return text
@@ -128,6 +164,8 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
     fun pictureInDroplet(c: Canvas, b: Bitmap, cx: Float, cy: Float, r: Float, outline: Int) {
         c.save()
         c.translate(cx, cy)
+        // Live glass shows its edge around the picture.
+        val r = if (live(c) != null) r * 0.87f else r
         trace(outline, r)
         c.clipPath(shape)
         val side = r * 2.24f
@@ -155,10 +193,14 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
 
     /**
      * Draws an empty glass droplet. [solid] is how much of the colour covers what is behind it.
-     * Each kind is drawn once and then reused, so a page full of them still scrolls smoothly.
+     * Without live glass each kind is drawn once and then reused, so a page full of them still scrolls smoothly.
      */
     fun droplet(c: Canvas, cx: Float, cy: Float, r: Float, outline: Int, rgb: FloatArray, solid: Float = 0.72f, opacity: Float = 1f) {
         val kind = outline % theme.outlines.size
+        live(c)?.let {
+            it.droplet(c, cx, cy, r, theme.outlines[kind], rgb, solid, opacity.coerceIn(0f, 1f))
+            return
+        }
         val key = "$kind ${(r * 4).toInt()} ${(solid * 100).toInt()} ${rgb.joinToString { (it * 255).toInt().toString() }}"
         val half = r * 1.12f + 16f
         val b = droplets.getOrPut(key) {
@@ -207,6 +249,10 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
 
     /** Draws a glass card. [kind] picks one of the theme's corner sets, so neighbours can differ. */
     fun card(c: Canvas, left: Float, top: Float, right: Float, bottom: Float, kind: Int, strength: Float = 1f) {
+        live(c)?.let {
+            it.card(c, left, top, right, bottom, theme.panel.corners[kind % theme.panel.corners.size], WHITE, 0.13f * strength)
+            return
+        }
         box.set(left, top, right, bottom)
         shape.reset()
         shape.addRoundRect(box, theme.panel.corners[kind % theme.panel.corners.size], Path.Direction.CW)
@@ -228,12 +274,16 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
         stroke.shader = null
     }
 
-    /** A thicker card for menus. It darkens what is behind it a little, so words stay easy to read. */
-    fun pane(c: Canvas, left: Float, top: Float, right: Float, bottom: Float) {
+    /** A thicker card for menus. [solid] is how much it hides of what is behind it, so words stay easy to read. */
+    fun pane(c: Canvas, left: Float, top: Float, right: Float, bottom: Float, solid: Float = 0.52f) {
+        live(c)?.let {
+            it.card(c, left, top, right, bottom, theme.panel.corners[0], panelRgb, solid * 0.8f, gloss = 0.24f, shadow = 0.42f)
+            return
+        }
         box.set(left, top, right, bottom)
         shape.reset()
         shape.addRoundRect(box, theme.panel.corners[0], Path.Direction.CW)
-        fill.color = alpha(theme.panelColor, 0.52f)
+        fill.color = alpha(theme.panelColor, solid)
         fill.setShadowLayer(26f, 0f, 14f, Color.argb(110, 0, 10, 16))
         c.drawPath(shape, fill)
         fill.clearShadowLayer()
@@ -243,6 +293,11 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
     /** A small solid drop for short messages. */
     fun note(c: Canvas, left: Float, top: Float, right: Float, bottom: Float) {
         val r = minOf((bottom - top) / 2f, 28f)
+        live(c)?.let {
+            capsule.fill(r)
+            it.card(c, left, top, right, bottom, capsule, panelRgb, 0.45f, gloss = 0.24f, shadow = 0.42f)
+            return
+        }
         box.set(left, top, right, bottom)
         fill.color = alpha(theme.panelColor, 0.94f)
         fill.setShadowLayer(16f, 0f, 8f, Color.argb(120, 0, 10, 16))
@@ -263,9 +318,17 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
         c.drawRect(left, y - 0.4f, right, y + 0.4f, fill)
     }
 
-    /** A wide pill that fills from the left. */
-    fun slider(c: Canvas, left: Float, top: Float, right: Float, bottom: Float, value: Float, glyph: String) {
+    /** A wide pill that fills from the left. [lean] is how far the liquid in it sways while it moves. */
+    fun slider(c: Canvas, left: Float, top: Float, right: Float, bottom: Float, value: Float, glyph: String, lean: Float = 0f) {
         val r = (bottom - top) / 2f
+        live(c)?.let {
+            val on = theme.panel.onColor
+            val level = left + (right - left) * value.coerceIn(0f, 1f)
+            it.tube(c, left, top, right, bottom, level, lean, on ?: Color.WHITE, if (on != null) 0.86f else 0.88f)
+            val middle = left + r + 2f
+            glyph(c, glyph, middle, (top + bottom) / 2f, 24f, if (on == null && level > middle + 6f) inkColor else textColor)
+            return
+        }
         box.set(left, top, right, bottom)
         shape.reset()
         shape.addRoundRect(box, r, r, Path.Direction.CW)
@@ -287,6 +350,17 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
         glyph(c, glyph, middle, (top + bottom) / 2f, 24f, if (on == null && edge > middle + 6f) inkColor else textColor)
     }
 
+    /** A button of its own. [light] is how white it is: 0.9 stands out, 0.2 is clear. */
+    fun button(c: Canvas, left: Float, top: Float, right: Float, bottom: Float, light: Float) {
+        live(c)?.let {
+            capsule.fill((bottom - top) / 2f)
+            it.card(c, left, top, right, bottom, capsule, WHITE, if (light > 0.5f) light else light * 0.6f, 0.6f, 0.22f)
+            return
+        }
+        pill(c, left, top, right, bottom, white(light))
+    }
+
+    /** A flat pill, for something that lies on glass. */
     fun pill(c: Canvas, left: Float, top: Float, right: Float, bottom: Float, color: Int) {
         val r = (bottom - top) / 2f
         box.set(left, top, right, bottom)
@@ -312,6 +386,8 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
     }
 
     companion object {
+        private val WHITE = floatArrayOf(1f, 1f, 1f)
+
         fun white(alpha: Float) = Color.argb((alpha.coerceIn(0f, 1f) * 255).toInt(), 255, 255, 255)
 
         /** A colour between two others. */

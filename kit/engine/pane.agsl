@@ -1,0 +1,204 @@
+// Glass for everything that lies above the home screen: the notification centre, folders, menus and lists.
+// It is the same glass as in glass.glsl and light.glsl, written for Android's own drawing, so the words on it can never
+// drift away from it. Every piece is drawn on its own. Lengths are in dp, y points down.
+
+uniform shader uWall;      // the wallpaper
+uniform shader uSoft;      // what lies behind the page, small and blurred
+uniform shader uShape;     // writing: how far a point is from the edge of the letters, as Relief.kt describes it
+uniform float4 uFit;       // from dp on the screen to pixels of the pictures: xy for uWall, zw for uSoft
+uniform float4 uShade;     // the colour of the page, and how much of it covers the blurred picture
+uniform float4 uLight;     // towards the light, its strength, and how much of the glass has formed
+uniform float4 uTouchA;    // light under a finger: place on the screen, reach, strength
+uniform float4 uTouchB;
+uniform float4 uGlass;     // how far it bends, how much it splits colours, how wide its edge is, how vivid it is
+uniform float4 uPlace;     // where 0,0 is on the screen, how much larger it is drawn, and pixels per dp
+uniform float4 uBox;       // middle, and half of the size. For writing: top left, pixels of uShape per dp, height
+uniform float4 uAcross;    // corners: top left, top right, bottom right, bottom left. Or the outline of a droplet
+uniform float4 uDown;
+uniform float4 uTint;      // the colour in the glass, and how much of it
+uniform float4 uKind;      // 0 a card, 1 a droplet, 2 the page itself, 3 writing. How much wallpaper, how solid, how glossy
+uniform float4 uMore;      // the view inside leans by xy, how dark its shadow is, and 1 if it holds a liquid
+uniform float4 uFill;      // the liquid: where it ends, how it leans, how much its end bulges
+uniform float4 uInk;       // colour of the liquid
+
+float curve(float t) {
+    float x = 1.0 - t;
+    return 0.55 * (1.0 - sqrt(max(1.0 - x * x, 0.0))) + 0.45 * x * x * x;
+}
+
+half3 view(float2 at, half window) {
+    half3 c = mix(uSoft.eval(at * uFit.zw).rgb, half3(uShade.rgb), half(uShade.a));
+    if (window > 0.0) c = mix(c, uWall.eval(at * uFit.xy).rgb, window);
+    return c;
+}
+
+// The distance to the edge, negative inside, and the direction out of the glass.
+float3 corner(float2 q, float2 r) {
+    float2 n = q / r;
+    float k = length(n);
+    float2 g = n / r;
+    float s = max(length(g), 0.0001);
+    return float3((k - 1.0) * k / s, g / s);
+}
+
+float3 card(float2 p) {
+    float2 a = p - uBox.xy + uBox.zw;
+    float2 b = uBox.xy + uBox.zw - p;
+    float2 r = float2(uAcross.x, uDown.x);
+    if (a.x < r.x && a.y < r.y) { float3 e = corner(r - a, r); return float3(e.x, -e.yz); }
+    r = float2(uAcross.y, uDown.y);
+    if (b.x < r.x && a.y < r.y) { float3 e = corner(float2(r.x - b.x, r.y - a.y), r); return float3(e.x, e.y, -e.z); }
+    r = float2(uAcross.z, uDown.z);
+    if (b.x < r.x && b.y < r.y) return corner(r - b, r);
+    r = float2(uAcross.w, uDown.w);
+    if (a.x < r.x && b.y < r.y) { float3 e = corner(float2(r.x - a.x, r.y - b.y), r); return float3(e.x, -e.y, e.z); }
+    float x = min(a.x, b.x);
+    float y = min(a.y, b.y);
+    return x < y ? float3(-x, a.x < b.x ? -1.0 : 1.0, 0.0) : float3(-y, 0.0, a.y < b.y ? -1.0 : 1.0);
+}
+
+float3 droplet(float2 q) {
+    float l = max(length(q), 0.0001);
+    float2 u = q / l;
+    float c2 = u.x * u.x - u.y * u.y;
+    float s2 = 2.0 * u.x * u.y;
+    float c3 = u.x * c2 - u.y * s2;
+    float s3 = u.y * c2 + u.x * s2;
+    float outline = 1.0 + dot(uAcross, float4(c2, s2, c3, s3));
+    float turn = dot(uAcross, float4(-2.0 * s2, 2.0 * c2, -3.0 * s3, 3.0 * c3));
+    return float3((l - outline) * uBox.z, normalize(u - float2(-u.y, u.x) * turn / max(l, 0.35)));
+}
+
+// A page that is pulled out: uBox is its flat edge, its bulge, where the finger is, and the side it comes from.
+float3 pulled(float2 p) {
+    float2 q = uBox.w > 1.5 ? p.yx : uBox.w > 0.5 ? float2(p.x, -p.y) : p;
+    float side = (q.x - uBox.z) / 150.0;
+    float far = min(abs(side), 1.0);
+    float up = 1.0 - far * far * far * (far * (far * 6.0 - 15.0) + 10.0);
+    float slope = -uBox.y * sign(side) * 30.0 * far * far * (far - 1.0) * (far - 1.0) / 150.0;
+    float len = sqrt(1.0 + slope * slope);
+    float2 g = float2(-slope, 1.0) / len;
+    float level = uBox.w > 1.5 || uBox.w < 0.5 ? uBox.x : -uBox.x;
+    return float3((q.y - level - uBox.y * up) / len, uBox.w > 1.5 ? g.yx : uBox.w > 0.5 ? float2(g.x, -g.y) : g);
+}
+
+// The numbers are those of Relief.kt.
+float far(float2 p) {
+    half4 s = uShape.eval((p - uBox.xy) * uBox.z);
+    return float(s.g) * 20.0 - float(s.r) * 10.0;
+}
+
+float rounded(float2 p) {
+    return float(uShape.eval((p - uBox.xy) * uBox.z).b) * 20.0;
+}
+
+// The direction is shorter than 1 where two edges of a letter meet, because the glass is flat there.
+float3 writing(float2 p) {
+    float2 x = float2(0.8, 0.0);
+    return float3(far(p), float2(rounded(p + x) - rounded(p - x), rounded(p + x.yx) - rounded(p - x.yx)) / 1.6);
+}
+
+half4 main(float2 p) {
+    float2 q = (p - uBox.xy) / uBox.z;
+    bool page = uKind.x > 1.5 && uKind.x < 2.5;
+    float3 e = uKind.x < 0.5 ? card(p) : uKind.x < 1.5 ? droplet(q) : page ? pulled(p) : writing(p);
+    float d = e.x;
+    float2 g = e.yz;
+    float steep = min(length(g), 1.0);
+    g /= max(steep, 0.001);
+    float cover = clamp(0.5 - d * uPlace.w, 0.0, 1.0);
+
+    // A soft shadow below, and a thin dark line that sets the edge apart.
+    float dark = 0.0;
+    if (uMore.z > 0.0 && cover < 1.0) {
+        // Letters have edges in many directions, so look at what lies above instead.
+        float over = uKind.x > 2.5 ? far(p - float2(0.0, 6.0)) : d - 7.0 * g.y;
+        dark = uMore.z * (1.0 - smoothstep(-8.0, 14.0, over));
+        dark = 1.0 - (1.0 - dark) * (1.0 - uMore.z * 0.7 * (1.0 - smoothstep(0.0, 2.6, d)));
+    }
+    if (cover <= 0.0) return half4(0.0, 0.0, 0.0, half(dark * uKind.z));
+
+    float2 at = uPlace.xy + p * uPlace.z;
+    float t = clamp(-d / uGlass.z, 0.0, 1.0);         // 0 at the edge, 1 where the glass is flat
+    half window = half(uKind.y);
+    float form = uLight.w;
+    if (page) window *= half(1.0 - t);
+
+    // The edge bends the view, and red a little less than blue.
+    float2 from = at + uMore.xy * (0.35 + 0.65 * t);
+    half3 c;
+    if (t < 1.0) {
+        float2 shift = -g * steep * curve(t) * uGlass.x * form;
+        c = view(from + shift, window);
+        if (uGlass.y > 0.0) {
+            c.r = view(from + shift * (1.0 - uGlass.y), window).r;
+            c.b = view(from + shift * (1.0 + uGlass.y), window).b;
+        }
+    } else {
+        c = view(from, window);
+    }
+    half grey = dot(c, half3(0.299, 0.587, 0.114));
+    half vivid = half(uGlass.w * (page ? 1.0 - t : 1.0));
+    c = max(mix(half3(grey), c, 1.0 + vivid), half3(0.0)) * (1.0 + 0.28 * vivid);
+
+    // Words lie on a card, so it holds back what is very bright behind it.
+    if (uKind.x < 0.5) c *= 1.0 - 0.42 * smoothstep(0.40, 0.90, grey);
+
+    // The colour is in the glass, so it is strongest where the glass is thick.
+    half laid = half(min(form, 1.0));
+    half4 tint = half4(uTint);
+    tint.a *= mix(0.40 + 0.34 * smoothstep(0.70, 0.90, tint.a), 1.0, half(t));
+    half glow = 0.0;
+    if (uMore.w > 0.5) {
+        // A liquid that fills it from the left. Its end is round, and leans while it moves.
+        float v = (p.y - uBox.y) / uBox.w;
+        float end = p.x - uFill.x - uFill.y * v - uFill.z * (0.5 - v * v);
+        half wet = half(clamp(0.5 - end * uPlace.w, 0.0, 1.0));
+        half4 ink = half4(uInk);
+        ink.a *= mix(0.74, 1.0, half(t)) * half(1.0 - 0.16 * smoothstep(-26.0, 0.0, end));
+        tint = mix(tint, ink, wet);
+        glow = wet * half(0.10 * smoothstep(-16.0, -2.0, end) + 0.72 * (1.0 - smoothstep(0.6, 1.8, abs(end + 1.2))));
+    }
+    c = mix(c, tint.rgb, tint.a * laid);
+    c = mix(c, half3(1.0), glow);
+
+    // A soft reflection of the sky near the top left.
+    if (uKind.w > 0.0) {
+        float2 to = uKind.x < 0.5
+            ? (p - uBox.xy + uBox.zw * float2(0.75, 1.05)) / float2(uBox.z * 1.7, uBox.w * 1.9)
+            : uKind.x > 2.5 ? float2(0.0, (p.y - uBox.y) / uBox.w) : (q - float2(-0.40, -0.80)) / float2(1.55, 1.05);
+        c = mix(c, half3(1.0), half(uKind.w * smoothstep(1.0, 0.0, length(to))) * laid);
+    }
+
+    // The edge catches the light on the near side, and a little of it leaves on the far side.
+    half line = 0.0;
+    half halo = 0.0;
+    if (t < 1.0) {
+        float facing = dot(g, uLight.xy);
+        float close = max(facing, 0.0);
+        float away = max(-facing, 0.0);
+        float shine = 0.22 + 0.85 * close * sqrt(close) + 0.55 * away * away * away;
+        if (page) shine = 0.85;
+        line = half(1.0 - smoothstep(0.7, 1.9, -d));
+        halo = half(0.24 * (1.0 - smoothstep(0.5, 7.0, -d)));
+        half edge = half(clamp((line * 0.92 + halo) * shine * uLight.z, 0.0, 1.0));
+        c = mix(c, half3(1.0), page ? edge * half(uKind.y) : edge);
+        c += (0.10 + 0.9 * c) * half(0.42 * away * away * (1.0 - t) * smoothstep(1.0, 9.0, -d) * uLight.z) * half(page ? 0.0 : 1.0);
+    }
+
+    // The finger lights the glass from below.
+    if (uTouchA.w > 0.0) {
+        float2 to = at - uTouchA.xy;
+        half lit = half(exp(-dot(to, to) / (uTouchA.z * uTouchA.z)) * uTouchA.w);
+        c += lit * (0.16 + 0.30 * c + (line * 0.75 + halo * 1.6) * half(0.6 + 0.4 * dot(g, normalize(-to + 0.001))));
+    }
+    if (uTouchB.w > 0.0) {
+        float2 to = at - uTouchB.xy;
+        half lit = half(exp(-dot(to, to) / (uTouchB.z * uTouchB.z)) * uTouchB.w);
+        c += lit * (0.16 + 0.30 * c + (line * 0.75 + halo * 1.6) * half(0.6 + 0.4 * dot(g, normalize(-to + 0.001))));
+    }
+
+    half solid = half(cover);
+    half alpha = solid + half(dark) * (1.0 - solid);
+    return half4(clamp(c, 0.0, 1.0) * solid, alpha) * half(uKind.z);
+}

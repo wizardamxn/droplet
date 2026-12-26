@@ -6,7 +6,7 @@ import android.os.Handler
 import android.view.WindowManager
 import java.util.Locale
 
-/** Runs the speed test: 5 runs of 6 seconds with droplets or whole pages moving non-stop. */
+/** Runs the speed test: 6 runs of 6 seconds with droplets, whole pages or the list of apps moving non-stop. */
 class SpeedCheck(
     private val activity: Activity,
     private val renderer: GlassRenderer,
@@ -41,6 +41,7 @@ class SpeedCheck(
             TestRun("Full glass, one droplet moving", 2, 1),
             TestRun("Full glass, three droplets moving", 2, 3),
             TestRun("Full glass, swiping pages", 2, 0),
+            TestRun("Full glass, scrolling all apps", 2, TestRun.LIST),
             TestRun("Lite glass, three droplets moving", 1, 3),
             TestRun("Flat, three droplets moving", 0, 3)
         )
@@ -59,6 +60,7 @@ class SpeedCheck(
         renderer.timing = true
         // No droplets means that the pages move instead.
         renderer.slideTest = current.droplets == 0
+        renderer.listTest = current.droplets == TestRun.LIST
         synchronized(s) { if (current.droplets > 0) s.startDemo(current.droplets) else s.stopDemo() }
         say("Test ${at + 1} of ${runs.size}, keep the screen open")
         wake()
@@ -80,6 +82,7 @@ class SpeedCheck(
         log = null
         renderer.timing = false
         renderer.slideTest = false
+        renderer.listTest = false
         renderer.quality = before
         synchronized(s) { s.stopDemo() }
         activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

@@ -1,6 +1,7 @@
 package dev.droplet.launcher
 
 import android.content.Context
+import android.graphics.Canvas
 import android.view.MotionEvent
 import android.widget.FrameLayout
 import kotlin.math.hypot
@@ -28,6 +29,22 @@ class Root(context: Context) : FrameLayout(context) {
 
     private var heldX = 0f
     private var heldY = 0f
+
+    /** Runs with the next picture, below everything else on the screen, and then never again. */
+    var warm: ((Canvas) -> Unit)? = null
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        val once = warm
+        if (once != null && canvas.isHardwareAccelerated) {
+            warm = null
+            once(canvas)
+        }
+        super.dispatchDraw(canvas)
+    }
 
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
         x = e.x

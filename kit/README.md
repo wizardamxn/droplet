@@ -63,7 +63,13 @@ airplane mode, dark mode and NFC. It ends when the phone restarts.
 | `panel.json` (optional) | What the notification centre shows |
 | `wallpaper.glsl`, or `wallpaper.webp`, `.png` or `.jpg` | The wallpaper. The `.glsl` file wins if both are there |
 | A `.ttf` or `.otf` file | The font named in `theme.json` |
-| `glass.glsl` (optional) | Your own glass effect. Start from a copy of `engine/glass.glsl` |
+| `light.glsl` (optional) | How the glass bends the wallpaper and catches the light. Start from a copy of `engine/light.glsl` |
+| `glass.glsl` (optional) | The shape, colour and shadow of the glass. Start from a copy of `engine/glass.glsl` |
+
+If you chose another wallpaper on the phone, it stays when the theme changes. To see the theme's own, hold an empty spot on the
+home screen and choose Wallpaper.
+
+A `glass.glsl` from before Droplet 0.8 no longer fits. The phone tells you, and shows the usual glass instead.
 
 ## theme.json
 
@@ -71,7 +77,7 @@ airplane mode, dark mode and NFC. It ends when the phone restarts.
 | --- | --- |
 | `glass.merge` | How far apart droplets can be and still join, 1 to 60 |
 | `glass.bend` | How much the edges bend the wallpaper, 0 to 120 |
-| `glass.blur` | How frosted the glass is, 0 to 8 |
+| `glass.blur` | How frosted the glass is, 0 to 8. Below 2, you see the bending clearly |
 | `glass.rainbow` | Colour fringe at the edges, 0 to 1 |
 | `glass.tint` | Strength of the droplet colour, 0 to 1 |
 | `glass.edge` | Width of the curved edge, 2 to 60 |

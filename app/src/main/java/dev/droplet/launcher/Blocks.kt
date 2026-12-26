@@ -115,7 +115,7 @@ class ControlsBlock(
             c.scale(size * (1f + 0.17f * wobble), size * (1f - 0.12f * wobble), x, y)
             if (full < 1f) art.droplet(c, x, y, radius, i * 2 + 1, WHITE, 0.14f, seen)
             if (full > 0f) {
-                if (on != null) art.droplet(c, x, y, radius, i * 2 + 1, rgb(on), 0.86f, full * seen)
+                if (on != null) art.droplet(c, x, y, radius, i * 2 + 1, rgb(on), 0.90f, full * seen)
                 else art.droplet(c, x, y, radius, i * 2 + 1, WHITE, 0.90f, full * seen)
             }
             val ink = if (on == null) GlassArt.mix(art.textColor, art.inkColor, full) else art.textColor
@@ -132,7 +132,7 @@ class ControlsBlock(
             val wide = spread.goal > 0.5f
             val words = if (wide) "Fewer" else "${controls.size - first} more"
             val w = art.width(words, 12.5f, 600) + 52f
-            art.pill(c, width / 2f - w / 2f, y - 14f, width / 2f + w / 2f, y + 14f, GlassArt.white(if (lit == FOOTER) 0.28f else 0.14f))
+            art.button(c, width / 2f - w / 2f, y - 14f, width / 2f + w / 2f, y + 14f, if (lit == FOOTER) 0.28f else 0.14f)
             art.text(c, words, width / 2f - w / 2f + 16f, y + 4.4f, 12.5f, 600)
             art.glyph(c, if (wide) "less" else "more", width / 2f + w / 2f - 19f, y, 16f, thick = 2.4f)
         }
@@ -191,7 +191,18 @@ class SliderBlock(
         return 50f
     }
 
-    override fun draw(c: Canvas, width: Float) = art.slider(c, 0f, 0f, width, 50f, value, glyph)
+    /** What is shown runs after a value that jumps, and the end of the liquid sways when it is moved. */
+    private val shown = Spring(240f, 1f).also { it.jump(value) }
+    private val sway = Spring(210f, 0.20f)
+
+    override fun advance(ms: Float): Boolean {
+        if (held) shown.jump(value)
+        val a = shown.advance(ms, 0.001f)
+        val b = sway.advance(ms, 0.04f)
+        return a || b
+    }
+
+    override fun draw(c: Canvas, width: Float) = art.slider(c, 0f, 0f, width, 50f, shown.value, glyph, sway.value.coerceIn(-12f, 12f))
 
     override fun grab(x: Float, y: Float): Boolean {
         held = true
@@ -199,7 +210,9 @@ class SliderBlock(
     }
 
     override fun drag(x: Float, y: Float) {
+        val before = value
         value = (x / wide).coerceIn(0f, 1f)
+        sway.speed = (sway.speed + (before - value) * wide * 9f).coerceIn(-420f, 420f)
         change(value)
     }
 
@@ -209,7 +222,9 @@ class SliderBlock(
 
     /** The value changed somewhere else, for example with the volume keys. */
     fun update(now: Float) {
-        if (!held) value = now
+        if (held) return
+        value = now
+        shown.goal = now
     }
 }
 
@@ -424,8 +439,10 @@ class MessageBlock(
     }
 }
 
-/** Text buttons next to each other, centred. */
-class ButtonsBlock(private val art: GlassArt, private val buttons: List<Pair<String, () -> Unit>>) : Block() {
+/** Text buttons next to each other, centred. The one with the number [main] stands out. */
+class ButtonsBlock(
+    private val art: GlassArt, private val buttons: List<Pair<String, () -> Unit>>, private val main: Int = -1
+) : Block() {
     private var spots: List<Pair<Float, Float>> = emptyList()
 
     override fun height(width: Float): Float {
@@ -437,8 +454,9 @@ class ButtonsBlock(private val art: GlassArt, private val buttons: List<Pair<Str
 
     override fun draw(c: Canvas, width: Float) {
         for ((i, s) in spots.withIndex()) {
-            art.pill(c, s.first, 0f, s.second, 46f, GlassArt.white(0.20f))
-            art.text(c, buttons[i].first, (s.first + s.second) / 2f, 28f, 14f, 600, align = CENTER)
+            art.button(c, s.first, 0f, s.second, 46f, if (i == main) 0.92f else 0.20f)
+            val color = if (i == main) art.inkColor else art.textColor
+            art.text(c, buttons[i].first, (s.first + s.second) / 2f, 28f, 14f, 600, align = CENTER, color = color)
         }
     }
 
@@ -497,6 +515,47 @@ class TilesBlock(
         val i = at(x) ?: return false
         menu(i, seenX + cell * (i + 0.5f), seenY + 36f)
         return true
+    }
+}
+
+/** Keeps something that is only looked at away from the sides, on a page whose rows go from edge to edge. */
+class InsetBlock(private val inside: Block, private val side: Float) : Block() {
+    override fun height(width: Float) = inside.height(width - side * 2f)
+
+    override fun draw(c: Canvas, width: Float) {
+        c.save()
+        c.translate(side, 0f)
+        inside.tall = tall
+        Where.inside(side, 0f) { inside.draw(c, width - side * 2f) }
+        c.restore()
+    }
+}
+
+/** One line of small text in the middle. */
+class LineBlock(private val art: GlassArt, private val text: String) : Block() {
+    override fun height(width: Float) = 22f
+    override fun draw(c: Canvas, width: Float) = art.text(c, text, width / 2f, 15f, 13f, 500, width, CENTER)
+}
+
+/** Something to drag, with its name in front of it. */
+class NamedBlock(private val art: GlassArt, private val name: String, private val inside: Block) : Block() {
+    override fun height(width: Float) = inside.height(width - ROOM)
+
+    override fun draw(c: Canvas, width: Float) {
+        art.text(c, name, 4f, tall / 2f + 5f, 14.5f, 500, ROOM - 10f)
+        c.save()
+        c.translate(ROOM, 0f)
+        inside.tall = tall
+        Where.inside(ROOM, 0f) { inside.draw(c, width - ROOM) }
+        c.restore()
+    }
+
+    override fun grab(x: Float, y: Float) = x > ROOM - 12f && inside.grab(x - ROOM, y)
+    override fun drag(x: Float, y: Float) = inside.drag(x - ROOM, y)
+    override fun letGo() = inside.letGo()
+
+    private companion object {
+        const val ROOM = 70f
     }
 }
 

@@ -3,6 +3,7 @@ package dev.droplet.launcher
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import java.util.Locale
 
 /** What sits in one place on the home screen. */
 sealed class Content {
@@ -42,6 +43,24 @@ sealed class Content {
 }
 
 /**
+ * Where something was put by hand: as shares of the screen's width and height, so it also fits other themes and phones.
+ * [outline] is the number of the outline that it keeps.
+ */
+class Spot(val x: Float, val y: Float, val outline: Int) {
+    fun write(): String = String.format(Locale.ROOT, "%.5f %.5f %d", x, y, outline)
+
+    companion object {
+        fun read(text: String?): Spot? {
+            val n = text?.split(' ') ?: return null
+            val x = n.getOrNull(0)?.toFloatOrNull() ?: return null
+            val y = n.getOrNull(1)?.toFloatOrNull() ?: return null
+            if (x.isNaN() || y.isNaN()) return null
+            return Spot(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f), n.getOrNull(2)?.toIntOrNull()?.coerceAtLeast(0) ?: 0)
+        }
+    }
+}
+
+/**
  * Remembers how you arranged your home screen. Places are named after the theme's slots,
  * so the arrangement stays when the theme changes.
  */
@@ -74,6 +93,27 @@ class Places(private val store: Store) {
     }
 
     fun isChanged(slot: String) = store.get(slot) != null
+
+    // ---- things between the theme's places ----
+
+    /** The names of everything on a page that was put somewhere by hand, and where it is. */
+    fun loose(page: Int): List<Pair<String, Spot>> = (0 until Theme.MAX_ICONS).mapNotNull { i ->
+        val name = Home.looseName(page, i)
+        if (store.get(name) == null) null else name to (Spot.read(store.get(name + AT)) ?: Spot(0.5f, 0.5f, 0))
+    }
+
+    /** Puts something at a spot of its own. */
+    fun place(name: String, content: Content, spot: Spot) {
+        store.put(name + AT, if (content == Content.Empty) null else spot.write())
+        put(name, content)
+    }
+
+    /** A name for something new on a page. Null if there are too many already. */
+    fun newLoose(page: Int): String? {
+        val names = (0 until Theme.MAX_ICONS).map { Home.looseName(page, it) }.filter { store.get(it) == null }
+        // A spot is remembered for a while after its icon is gone, so that "Undo" can bring it back there.
+        return names.firstOrNull { store.get(it + AT) == null } ?: names.firstOrNull()
+    }
 
     fun swap(a: String, b: String) {
         val first = at(a)
@@ -127,6 +167,10 @@ class Places(private val store: Store) {
     fun removePage(page: Int, count: Int) {
         for (p in page until count) for (i in 0 until Theme.MAX_ICONS) {
             put(Home.name(p, i), if (p + 1 < count) at(Home.name(p + 1, i)) else Content.Empty)
+            val name = Home.looseName(p, i)
+            val next = Home.looseName(p + 1, i)
+            store.put(name, if (p + 1 < count) store.get(next) else null)
+            store.put(name + AT, if (p + 1 < count) store.get(next + AT) else null)
         }
     }
 
@@ -138,5 +182,6 @@ class Places(private val store: Store) {
 
     companion object {
         const val MOST = 16
+        private const val AT = " at"
     }
 }

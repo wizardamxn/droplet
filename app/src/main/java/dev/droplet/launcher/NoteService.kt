@@ -28,6 +28,8 @@ class NoteService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         current = this
+        // Android keeps this service running, so the lock page works even if the launcher itself was closed.
+        LockWatch.start(this)
         readAll()
     }
 
@@ -78,12 +80,20 @@ class NoteService : NotificationListenerService() {
         @Volatile var notes: List<StatusBarNotification> = emptyList()
             private set
 
-        /** Called on the main thread after every change. */
-        var onChange: (() -> Unit)? = null
+        private val watching = LinkedHashMap<Any, () -> Unit>()
+
+        /** From now on, calls [then] on the main thread after every change, until [who] stops it. */
+        fun watch(who: Any, then: () -> Unit) {
+            watching[who] = then
+        }
+
+        fun stopWatching(who: Any) {
+            watching.remove(who)
+        }
 
         private fun publish(list: List<StatusBarNotification>) {
             notes = list
-            onChange?.invoke()
+            for (then in watching.values.toList()) then()
         }
 
         fun component(context: Context) = ComponentName(context, NoteService::class.java)

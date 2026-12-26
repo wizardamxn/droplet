@@ -6,6 +6,10 @@
 
     <!-- For the brightness slider and the rotation switch. You allow it yourself in Settings. -->
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <!-- To put your wallpaper on the phone's lock screen, when you tap that. -->
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
+    <!-- Only for the lock page, which has to open while another app is in front. You allow it yourself in Settings. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- Only opens Android's own question about removing an app. -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
 
@@ -59,6 +63,17 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <!-- Never seen by other apps. Android itself opens it over the lock screen, and only it can unlock the phone. -->
+        <activity
+            android:name="dev.droplet.launcher.LockActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|navigation|locale|layoutDirection|fontScale"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:screenOrientation="portrait"
+            android:showWhenLocked="true"
+            android:taskAffinity="dev.droplet.launcher.lock" />
 
         <!-- For the switch helper. The class itself turns away everyone except a computer over USB debugging. -->
         <provider

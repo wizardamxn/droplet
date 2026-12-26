@@ -3,9 +3,9 @@
   "glass": {
     "merge": 20,
     "bend": 36,
-    "blur": 3.2,
+    "blur": 1.8,
     "rainbow": 0.16,
-    "tint": 0.64,
+    "tint": 0.52,
     "edge": 20
   },
   "droplet": {

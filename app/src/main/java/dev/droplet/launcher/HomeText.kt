@@ -62,6 +62,9 @@ class HomeText(context: Context) : View(context) {
     var rings: List<Slot> = emptyList()
         set(value) = set(field, value) { field = value }
 
+    /** A page that is pulled over the home screen and does not cover it by itself. */
+    var lid: Overlay? = null
+
     /** What to say on a page without anything on it. */
     var hint = ""
 
@@ -163,6 +166,7 @@ class HomeText(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         val t = theme ?: return
+        if (lid?.cut(canvas) == false) return
         val w = width / unit
         val h = height / unit
         val sx = w / t.home.width

@@ -32,7 +32,7 @@ class IconSheet {
         val canvas = Canvas(sheet)
         for ((i, item) in drawings.withIndex()) {
             canvas.save()
-            canvas.translate((i % SIDE) * CELL.toFloat(), (i / SIDE) * CELL.toFloat())
+            canvas.translate((i % SIDE) * CELL + ROOM, (i / SIDE) * CELL + ROOM)
             one(canvas, item)
             canvas.restore()
         }
@@ -46,8 +46,8 @@ class IconSheet {
             is List<*> -> for ((i, small) in item.withIndex()) {
                 canvas.save()
                 // A single row sits in the middle.
-                val down = if (item.size <= 2) CELL * 0.265f else (i / 2) * CELL * 0.53f
-                canvas.translate(if (item.size == 1) CELL * 0.265f else (i % 2) * CELL * 0.53f, down)
+                val down = if (item.size <= 2) ICON * 0.265f else (i / 2) * ICON * 0.53f
+                canvas.translate(if (item.size == 1) ICON * 0.265f else (i % 2) * ICON * 0.53f, down)
                 canvas.scale(0.47f, 0.47f)
                 one(canvas, small!!)
                 canvas.restore()
@@ -56,9 +56,9 @@ class IconSheet {
     }
 
     private fun icon(canvas: Canvas, icon: Bitmap) {
-        // A small gap keeps neighbours on the sheet from bleeding into each other.
+        // A small gap keeps the edge of the icon smooth.
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        canvas.drawBitmap(icon, null, RectF(3f, 3f, CELL - 3f, CELL - 3f), paint)
+        canvas.drawBitmap(icon, null, RectF(3f, 3f, ICON - 3f, ICON - 3f), paint)
     }
 
     private fun line(canvas: Canvas, drawing: String) {
@@ -78,21 +78,32 @@ class IconSheet {
             override fun close() = path.close()
         })
         // Drawings use a 24 x 24 grid, with 1 unit of space around it.
-        canvas.scale(CELL / 26f, CELL / 26f)
+        canvas.scale(ICON / 26f, ICON / 26f)
         canvas.translate(1f, 1f)
         canvas.drawPath(path, paint)
     }
 
     companion object {
-        /** One picture by itself, the size of a place on the sheet. */
-        fun single(picture: Any): Bitmap {
-            val b = Bitmap.createBitmap(CELL, CELL, Bitmap.Config.ARGB_8888)
-            IconSheet().one(Canvas(b), picture)
+        /** One picture by itself. */
+        fun single(picture: Any): Bitmap = alone(picture, ICON, 0f)
+
+        /** One picture with the room around it that a place on the sheet has. */
+        fun cell(picture: Any?): Bitmap = alone(picture, CELL, ROOM)
+
+        private fun alone(picture: Any?, size: Int, room: Float): Bitmap {
+            val b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(b)
+            canvas.translate(room, room)
+            if (picture != null) IconSheet().one(canvas, picture)
             return b
         }
 
-        /** Pixels per icon, and icons per side. glass.glsl reads the same 8 x 8 layout. */
-        const val CELL = 128
+        /** Pixels per icon, the empty room around it for its shadow, and both together. */
+        private const val ICON = 128
+        private const val ROOM = 16f
+        const val CELL = 160
+
+        /** Icons per side. glass.glsl reads the same layout. */
         const val SIDE = 8
     }
 }

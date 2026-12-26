@@ -122,7 +122,7 @@ class MenuCard(
         c.save()
         c.translate(box.left, box.top)
         val wide = box.width()
-        art.pane(c, 0f, 0f, wide, box.height())
+        Where.inside(box.left, box.top) { art.pane(c, 0f, 0f, wide, box.height()) }
         if (title.isNotEmpty()) {
             if (compact) art.text(c, title, 22f, titleBase, 13f, 600, wide - 44f, color = GlassArt.alpha(art.textColor, 0.78f))
             else art.text(c, title, 22f, titleBase, 19f, 600, wide - 44f)

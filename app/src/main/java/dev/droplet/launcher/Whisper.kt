@@ -87,7 +87,10 @@ class Whisper(context: Context) : View(context) {
         canvas.translate(0f, (1f - p) * (height / unit - box.top + 20f))
         val s = 1f + 0.10f * (1f - p)
         canvas.scale(s, 1f / s, box.centerX(), box.centerY())
+        val glass = Where.glass?.takeIf { canvas.isHardwareAccelerated }
+        glass?.alone(art.theme, GlassArt.alpha(art.theme.panelColor, 0.62f), width / unit, height / unit, 0f, (1f - p) * (height / unit - box.top + 20f))
         art.note(canvas, box.left, box.top, box.right, box.bottom)
+        glass?.end()
         for ((i, line) in lines.withIndex()) art.text(canvas, line, box.left + 24f, box.top + 28f + i * 20f, 14f, 500)
         if (button.isNotEmpty()) {
             val w = art.width(button, 14f, 600)

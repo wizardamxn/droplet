@@ -400,7 +400,11 @@ class WidgetLayer(context: Context, private val widgets: Widgets, private val ho
         return super.dispatchTouchEvent(e)
     }
 
+    /** A page that is pulled over the home screen and does not cover it by itself. */
+    var lid: Overlay? = null
+
     override fun dispatchDraw(canvas: Canvas) {
+        if (lid?.cut(canvas) == false) return
         super.dispatchDraw(canvas)
         if (stretching == null) return
         canvas.save()

@@ -32,6 +32,8 @@ class Ghost(context: Context) : View(context) {
         }
         translationX = x * unit - width / 2f
         translationY = y * unit - height / 2f
+        // The view through live glass changes with its place.
+        if (Where.glass != null) invalidate()
         if (visibility != VISIBLE || alpha < 1f) {
             animate().cancel()
             alpha = 1f
@@ -53,7 +55,11 @@ class Ghost(context: Context) : View(context) {
         canvas.scale(unit, unit)
         val x = width / unit / 2f
         val y = height / unit / 2f
+        val room = parent as? View
+        val glass = Where.glass?.takeIf { room != null && canvas.isHardwareAccelerated }
+        glass?.alone(art.theme, 0, room!!.width / unit, room.height / unit, translationX / unit, translationY / unit)
         art.droplet(canvas, x, y, radius, 2, rgb, 0.42f)
+        glass?.end()
         picture?.let { art.picture(canvas, it, x, y, radius * 1.05f) }
     }
 

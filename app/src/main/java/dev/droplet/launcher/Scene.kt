@@ -3,6 +3,7 @@ package dev.droplet.launcher
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -57,9 +58,9 @@ class Droplet(val icon: HomeIcon, val index: Int, val shape: FloatArray) {
 
 /**
  * Layout, touch and motion. It knows nothing about Android or OpenGL,
- * so it can run and be tested on its own. All lengths are in dp.
+ * so it can run and be tested on its own. All lengths are in dp. [home] has the places and the pool.
  */
-class Scene(val theme: Theme, icons: List<HomeIcon>) {
+class Scene(val theme: Theme, icons: List<HomeIcon>, private val home: Home = theme.home) {
 
     companion object {
         /** One more than the theme's places: a droplet that visits from another page or from the app list. */
@@ -72,6 +73,10 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
         const val FLOATS_PER_VERTEX = 11
         private const val LONGEST_STEP = 1f / 170f
         private const val WOBBLE_DAMPING = 8.6f
+        private const val MAX_SWAY = 11f
+
+        /** The surface can rise this far above its place. */
+        private const val SPLASH = 40f
     }
 
     var width = 0f
@@ -85,8 +90,15 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
 
     /** The outline depends on the place, so the dock looks the same on every page. */
     private fun number(slot: Slot): Int {
-        val i = theme.home.slots.indexOf(slot)
-        return if (i >= 0) i else slot.row * theme.home.more.columns + slot.column
+        if (slot.outline >= 0) return slot.outline
+        val i = home.slots.indexOf(slot)
+        return if (i >= 0) i else slot.row * home.more.columns + slot.column
+    }
+
+    /** A number that gives something else the same outline as this droplet. */
+    fun outline(d: Droplet): Int {
+        val n = theme.outlines.size
+        return (0 until n).firstOrNull { theme.outlines[it * 2 % n] === d.shape } ?: 0
     }
 
     /** A droplet that is carried over this page and has no place on it yet. */
@@ -101,7 +113,7 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
         dismiss()
         val slot = Slot("", null, null, rgb, 0f, 0f, false)
         val d = Droplet(HomeIcon(slot, "", GUEST_CELL, rgb, key = key), droplets.size, theme.outlines[(droplets.size * 2) % theme.outlines.size])
-        d.radius = theme.radius * min(width / theme.home.width, height / theme.home.height)
+        d.radius = theme.radius * min(width / home.width, height / home.height)
         d.x = x
         d.y = y
         d.homeX = x
@@ -228,8 +240,46 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
     private var grabbed: Droplet? = null
     private var fingerDX = 0f
     private var fingerDY = 0f
-    private var waveV = 0f
+    // Water that was hit: how strongly, how high the rings are, and how far they have run.
+    private var waveSource = 0f
     private var waveHeight = 0f
+    private var wavePhase = 0f
+
+    /** How far the water leans to one side: up on the right by this much, and down on the left. */
+    var sway = 0f
+        private set
+    private var swayV = 0f
+    private var swayGoal = 0f
+
+    /** Tips the water, because the phone or the pages move. Zero is level. */
+    fun tip(goal: Float) {
+        if (abs(goal - swayGoal) < 0.05f && (goal != 0f || swayGoal == 0f)) return
+        swayGoal = goal.coerceIn(-MAX_SWAY, MAX_SWAY)
+        if (pool[1] > 0f || pool[0] < height) active = true
+    }
+
+    /** The water in the dock is the same on every page, so it keeps moving when the page changes. */
+    fun takeWater(old: Scene) {
+        if (old === this) return
+        wave[0] = old.wave[0]
+        waveSource = old.waveSource
+        waveHeight = old.waveHeight
+        wavePhase = old.wavePhase
+        sway = old.sway
+        swayV = old.swayV
+        swayGoal = old.swayGoal
+        active = true
+    }
+
+    /** How much higher the water is than at rest. */
+    private fun lift(x: Float): Float {
+        var up = sway * (x * 2f / width - 1f)
+        if (waveHeight != 0f) {
+            val from = x - wave[0]
+            up += waveHeight * exp(-abs(from) / wave[3]) * cos(sqrt(from * from + 324f) * 0.075f - wavePhase)
+        }
+        return up
+    }
     private var demoTime = -1f
     private var demoDroplets = 3
 
@@ -239,6 +289,7 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
     private var everything = true
     private var cursor = 0
     private val waveBox = FloatArray(4)
+    private var shownSway = 0f
     private val near = FloatArray(PER_TILE)
     private val gap = FloatArray(PER_TILE)
     private val held = IntArray(MAX)
@@ -252,7 +303,6 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
         dismiss()
         width = w
         height = h
-        val home = theme.home
         val sx = w / home.width
         val sy = h / home.height
         val scale = min(sx, sy)
@@ -307,6 +357,9 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
             fingerDY = d.y - y
             d.pullX = d.x
             d.pullY = d.y
+            // Glass gives way at once, before anything else happens.
+            d.evx += 2.6f
+            d.evy += (if (x > d.x == y > d.y) 1.2f else -1.2f)
             active = true
             return d
         }
@@ -337,8 +390,9 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
 
     private fun splash(x: Float, size: Float) {
         wave[0] = x
+        waveSource = size
         waveHeight = 0f
-        waveV = size * 16f
+        wavePhase = 0f
         active = true
     }
 
@@ -398,6 +452,8 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
             }
             var tx = d.homeX
             var ty = d.homeY
+            // The icons in the dock float.
+            if (d.icon.slot.dock && (sway != 0f || waveHeight != 0f)) ty -= 0.42f * lift(d.homeX)
             var k = 190f
             var damping = 0.50f
             if (d.held) {
@@ -451,12 +507,23 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
             d.press += d.pressV * dt
             energy = 10f
         }
-        waveV += (-240f * waveHeight - 5.0f * waveV) * dt
-        waveHeight += waveV * dt
-        if (abs(waveV) * 0.4f + abs(waveHeight) * 4f < 1.2f) {
-            waveHeight = 0f
-            waveV = 0f
-        } else {
+        if (waveSource > 0f || waveHeight != 0f) {
+            waveSource -= waveSource * 2.7f * dt
+            waveHeight += (waveSource - waveHeight) * 16f * dt
+            wavePhase += 15f * dt
+            if (waveSource < 0.3f) {
+                waveSource = 0f
+                waveHeight = 0f
+            }
+            energy = 10f
+        }
+        if (sway != swayGoal || swayV != 0f) {
+            swayV += (105f * (swayGoal - sway) - 2.9f * swayV) * dt
+            sway += swayV * dt
+            if (abs(swayGoal - sway) < 0.12f && abs(swayV) < 1.2f) {
+                sway = swayGoal
+                swayV = 0f
+            }
             energy = 10f
         }
         if (energy == 0f && !demoRunning && grabbed == null) active = false
@@ -514,15 +581,19 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
             markBox(d.box)
         }
 
-        val moved = wave[1] != waveHeight
+        val leans = shownSway != sway
+        val moved = wave[1] != waveHeight || waveHeight != 0f && wave[2] != wavePhase
+        shownSway = sway
         wave[1] = waveHeight
-        if (moved) {
+        wave[2] = wavePhase
+        if (moved || leans) {
             markBox(waveBox)
-            val far = 4.5f * wave[3]
+            // Leaning moves the whole surface, and rings only reach so far.
+            val far = if (leans) width else 4.5f * wave[3]
             waveBox[0] = wave[0] - far
-            waveBox[1] = pool[0] - pool[1] - 26f
+            waveBox[1] = pool[0] - pool[1] - SPLASH
             waveBox[2] = wave[0] + far
-            waveBox[3] = pool[0] + 48f
+            waveBox[3] = pool[0] + 62f
             markBox(waveBox)
         }
         writeTiles()
@@ -564,12 +635,58 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
         redrawn = vertexCount / 6f / (cols * rows)
     }
 
+    private var areas = FloatArray(0)
+
+    /**
+     * Splits the screen into what can show glass or a shadow and what is only wallpaper, as rectangles of
+     * left, top, right, bottom. First come [glassAreas] rectangles with glass, then [plainAreas] without.
+     */
+    fun split(): FloatArray {
+        if (areas.size != cols * rows * 4) areas = FloatArray(cols * rows * 4)
+        var at = 0
+        for (glassy in booleanArrayOf(true, false)) {
+            for (r in 0 until rows) {
+                var c = 0
+                while (c < cols) {
+                    if (glassy(c, r) != glassy) {
+                        c++
+                        continue
+                    }
+                    val first = c
+                    while (c < cols && glassy(c, r) == glassy) c++
+                    areas[at++] = first * TILE
+                    areas[at++] = r * TILE
+                    areas[at++] = min(c * TILE, width)
+                    areas[at++] = min((r + 1) * TILE, height)
+                }
+            }
+            if (glassy) glassAreas = at / 4
+        }
+        plainAreas = at / 4 - glassAreas
+        return areas
+    }
+
+    var glassAreas = 0
+        private set
+    var plainAreas = 0
+        private set
+
+    private fun glassy(c: Int, r: Int): Boolean {
+        if (poolTile(c, r)) return true
+        val x0 = c * TILE
+        val y0 = r * TILE
+        for (d in crowd) {
+            if (!d.hidden && d.box[0] <= x0 + TILE && d.box[2] >= x0 && d.box[1] <= y0 + TILE && d.box[3] >= y0) return true
+        }
+        return false
+    }
+
     private fun poolTile(c: Int, r: Int): Boolean {
         val bottom = (r + 1) * TILE
-        if (bottom > pool[0] - 24f) return true
+        if (bottom > pool[0] - SPLASH) return true
         val x0 = c * TILE
         val nearBump = x0 < pool[2] + 2f * pool[3] && x0 + TILE > pool[2] - 2f * pool[3]
-        return nearBump && bottom > pool[0] - pool[1] - 24f
+        return nearBump && bottom > pool[0] - pool[1] - SPLASH
     }
 
     private fun writeTile(c: Int, r: Int) {

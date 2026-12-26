@@ -124,7 +124,7 @@ class Page(private val side: Float, private val gap: Float, private val refresh:
             b.seenY = b.top - scroll
             c.save()
             c.translate(b.seenX, b.seenY)
-            b.draw(c, width - side * 2)
+            Where.inside(b.seenX, b.seenY) { b.draw(c, width - side * 2) }
             c.restore()
         }
     }

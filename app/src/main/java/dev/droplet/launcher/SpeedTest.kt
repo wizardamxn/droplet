@@ -1,6 +1,9 @@
 package dev.droplet.launcher
 
-/** One part of the speed test: a glass quality, with some droplets moving non-stop. */
+/**
+ * One part of the speed test: a glass quality, with some droplets moving non-stop.
+ * Without droplets the pages move, and with [LIST] the list of all apps does.
+ */
 class TestRun(val name: String, val quality: Int, val droplets: Int) {
     /** How often the screen refreshed during this run. */
     var refreshHz = 60f
@@ -47,5 +50,9 @@ class TestRun(val name: String, val quality: Int, val droplets: Int) {
         fps >= refreshHz * 0.95f && latePercent < 3f -> "smooth"
         fps >= 55f && latePercent < 12f -> "fine"
         else -> "too slow"
+    }
+
+    companion object {
+        const val LIST = -1
     }
 }
