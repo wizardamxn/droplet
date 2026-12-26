@@ -751,6 +751,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     }
 
     private fun phoneChanged() {
+        signal.check()
         val marks = ArrayList<String>()
         if (controls.isOn("airplane")) marks.add("airplane")
         if (controls.isOn("dnd")) marks.add("dnd")
@@ -2251,7 +2252,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         openSheet(
             listOf(
                 HeaderBlock(art, "Settings") { sheet.close() }, RowsBlock(art, look, 0), RowsBlock(art, allowed, 1),
-                RowsBlock(art, rest, 2), SpaceBlock(16f)
+                RowsBlock(art, rest, 2), LineBlock(art, VERSION), SpaceBlock(16f)
             ), fresh
         )
     }
@@ -2627,7 +2628,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     private fun about() = String.format(
         Locale.US, "%s\n%d x %d at %.0f Hz, $VERSION\nPages: %s", gpu, surface.width, surface.height, renderer.refreshHz,
         if (Where.glass != null) "live glass" else if (renderer.quality == 0) "flat, as set" else "flat. $pageProblem"
-    ) + LockWatch.times.report().let { if (it.isEmpty()) "" else "\n$it" }
+    ) + "\nNetwork: ${signal.report()}" + LockWatch.times.report().let { if (it.isEmpty()) "" else "\n$it" }
 
     /** Why the pages have no live glass, for the speed test's report. */
     private var pageProblem = "It needs Android 13"
@@ -2691,7 +2692,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     }
 
     companion object {
-        private const val VERSION = "Droplet 0.10.1"
+        private const val VERSION = "Droplet 0.10.2"
         private const val COLUMNS = 4
 
         /** Tells the answer with a picture from the answers for widgets. */

@@ -100,7 +100,7 @@ Everything is in `app/src/main`.
 | `Panel.kt` | The notification centre and folders |
 | `GlassMenu.kt`, `MenuCard.kt`, `Frost.kt` | Glass menus and questions, and the blurred screen behind them |
 | `Whisper.kt` | Short messages with Undo |
-| `StatusLine.kt`, `PhoneSignal.kt`, `PhoneLink.kt` | Droplet's own status bar |
+| `StatusLine.kt`, `PhoneSignal.kt`, `PhoneLink.kt`, `NetworkKind.kt` | Droplet's own status bar |
 | `SwitchHelper.kt` | Passes requests to the helper that a computer started |
 | `Drawer.kt`, `Shelf.kt` | All apps, with search, and their rows of droplets |
 | `Widgets.kt`, `WidgetPage.kt` | Adding widgets from other apps, and the page for them |
