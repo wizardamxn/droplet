@@ -4,9 +4,9 @@
 #   setup   allow Droplet's switches and start the helper
 #   stop    stop the helper and take the permission back
 #   report  show what the phone says about Wi-Fi and Droplet
-#   run     the helper itself: waits for Droplet and switches Wi-Fi or Bluetooth when asked
+#   run     the helper itself: waits for Droplet and switches Wi-Fi, mobile data and the like when asked
 #
-# The helper knows four requests and nothing else. It ends when the phone restarts.
+# The helper knows how to turn six things on and off and nothing else. It ends when the phone restarts.
 
 APP=dev.droplet.launcher
 DOOR=content://$APP.switches
@@ -22,12 +22,20 @@ run() {
   done 2>/dev/null
   missed=0
   while [ $missed -lt 24 ]; do
-    answer=$(content call --uri $DOOR --method next 2>/dev/null)
+    answer=$(content call --uri $DOOR --method next --arg 2 2>/dev/null)
     case "$answer" in
       *wish=wifi-on*) svc wifi enable ;;
       *wish=wifi-off*) svc wifi disable ;;
       *wish=bluetooth-on*) svc bluetooth enable ;;
       *wish=bluetooth-off*) svc bluetooth disable ;;
+      *wish=data-on*) svc data enable ;;
+      *wish=data-off*) svc data disable ;;
+      *wish=airplane-on*) cmd connectivity airplane-mode enable ;;
+      *wish=airplane-off*) cmd connectivity airplane-mode disable ;;
+      *wish=dark-on*) cmd uimode night yes ;;
+      *wish=dark-off*) cmd uimode night no ;;
+      *wish=nfc-on*) svc nfc enable ;;
+      *wish=nfc-off*) svc nfc disable ;;
       *wish=none*) ;;
       *)
         # Droplet is being updated, or was removed.
@@ -73,8 +81,8 @@ setup() {
     exit 3
   fi
   v=$(version)
-  if [ "${v:-0}" -lt 7 ]; then
-    echo "PROBLEM  Install Droplet 0.6.1 on the phone first, then try again."
+  if [ "${v:-0}" -lt 8 ]; then
+    echo "PROBLEM  Install Droplet 0.7 on the phone first, then try again."
     exit 3
   fi
 
@@ -99,7 +107,7 @@ setup() {
     case "$(content call --uri $DOOR --method state 2>/dev/null)" in
       *helper=ready*)
         try_wifi
-        echo "OK       The helper for Wi-Fi and Bluetooth is running. After a restart of the phone, run this again."
+        echo "OK       The helper is running, for Wi-Fi, Bluetooth, mobile data, airplane mode, dark mode and NFC. After a restart of the phone, run this again."
         exit 0
         ;;
     esac

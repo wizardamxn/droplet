@@ -136,7 +136,7 @@ rem What the phone says about Wi-Fi goes into result.txt too, for whoever helps 
 if "%JOB%"=="setup" "%ADB%" -s "%PHONE%" shell sh "%THERE%" report >> "%RESULT%" 2>&1
 if not "%CODE%"=="0" goto failed
 echo.
-echo   Finished. You can unplug the phone and try the Wi-Fi switch.
+echo   Finished. You can unplug the phone and try the switches.
 if exist "%LIST%" del "%LIST%"
 echo.
 if not defined DROPLET_TEST pause

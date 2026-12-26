@@ -84,6 +84,13 @@ class IconSheet {
     }
 
     companion object {
+        /** One picture by itself, the size of a place on the sheet. */
+        fun single(picture: Any): Bitmap {
+            val b = Bitmap.createBitmap(CELL, CELL, Bitmap.Config.ARGB_8888)
+            IconSheet().one(Canvas(b), picture)
+            return b
+        }
+
         /** Pixels per icon, and icons per side. glass.glsl reads the same 8 x 8 layout. */
         const val CELL = 128
         const val SIDE = 8

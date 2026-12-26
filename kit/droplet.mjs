@@ -4,7 +4,7 @@
 //
 //   node droplet.mjs                 watch every theme
 //   node droplet.mjs monsoon         send Monsoon now, then keep watching
-//   node droplet.mjs switches        let Droplet switch location, battery saver, and Wi-Fi and Bluetooth if the phone blocks them
+//   node droplet.mjs switches        let Droplet switch what Android guards, such as mobile data and location
 //                                    ("switches off" undoes it, "switches report" shows what the phone says)
 //   node droplet.mjs new mytheme     copy Monsoon into a new theme (add "from daylight" to copy that instead)
 

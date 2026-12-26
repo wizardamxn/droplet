@@ -7,15 +7,18 @@
     "music",
     "notifications"
   ],
+  "columns": 5,
   "controls": [
     "wifi",
+    "data",
     "bluetooth",
     "torch",
     "sound",
+    "airplane",
+    "dnd",
     "rotate",
-    "location",
-    "saver",
-    "settings"
+    "dark",
+    "saver"
   ],
   "corners": [
     [30, 30, 30, 30, 30, 30, 30, 30]

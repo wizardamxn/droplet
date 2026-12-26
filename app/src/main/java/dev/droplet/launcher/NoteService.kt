@@ -8,6 +8,8 @@ import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -140,6 +142,27 @@ class NoteService : NotificationListenerService() {
         fun dismissAll() {
             current?.cancelAllNotifications()
         }
+
+        private val shapes = HashMap<String, Bitmap?>()
+
+        /** The small one-colour pictures of the apps with notifications, for the status bar. One for each app. */
+        fun shapes(context: Context, size: Int): List<Bitmap> = notes.distinctBy { it.packageName }.mapNotNull { sbn ->
+            val icon = sbn.notification.smallIcon ?: return@mapNotNull null
+            // Drawing one takes a moment, so keep them. The same picture has the same description.
+            shapes.getOrPut("${sbn.packageName} $icon $size") {
+                try {
+                    icon.loadDrawable(context)?.let { d ->
+                        Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also {
+                            d.setBounds(0, 0, size, size)
+                            d.draw(Canvas(it))
+                        }
+                    }
+                } catch (e: RuntimeException) {
+                    // The app was removed or changed a moment ago.
+                    null
+                }
+            }
+        }.also { if (shapes.size > 60) shapes.clear() }
 
         private fun find(key: String) = notes.firstOrNull { it.key == key }
 

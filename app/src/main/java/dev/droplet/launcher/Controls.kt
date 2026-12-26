@@ -2,14 +2,18 @@ package dev.droplet.launcher
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlarmManager
 import android.app.AppOpsManager
+import android.app.NotificationManager
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.database.ContentObserver
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCharacteristics
@@ -18,12 +22,19 @@ import android.location.LocationManager
 import android.media.AudioManager
 import android.net.Uri
 import android.net.wifi.WifiManager
+import android.nfc.NfcAdapter
 import android.os.Build
 import android.os.Handler
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
+import android.provider.AlarmClock
+import android.provider.MediaStore
 import android.provider.Settings
+import android.telephony.TelephonyManager
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
@@ -32,7 +43,8 @@ import kotlin.math.roundToInt
  *
  * Wi-Fi and Bluetooth switch directly because this app targets Android 9: newer Android versions still allow that
  * for apps made for it. Location and battery saver need WRITE_SECURE_SETTINGS, which only a computer can grant.
- * When the phone refuses Wi-Fi or Bluetooth anyway, [SwitchHelper] does it if a computer has started it.
+ * Mobile data, airplane mode, dark mode and NFC belong to Android alone, so only [SwitchHelper] can switch them.
+ * It also takes over Wi-Fi and Bluetooth on phones that refuse those.
  */
 @Suppress("DEPRECATION")
 class Controls(
@@ -44,7 +56,9 @@ class Controls(
 ) {
 
     /** What a press led to. */
-    enum class Answer { DONE, ALLOW_WRITING, NEEDS_COMPUTER, REFUSED, NO_TORCH, CAMERA_BUSY, DO_NOT_DISTURB }
+    enum class Answer {
+        DONE, ALLOW_WRITING, ALLOW_QUIET, NEEDS_COMPUTER, NEEDS_HELPER, REFUSED, NO_TORCH, CAMERA_BUSY, DO_NOT_DISTURB, OPEN_APP
+    }
 
     /** Why the phone turned a switch down, as far as an app can tell. */
     enum class Block { AIRPLANE, HOTSPOT, PERMISSION, UNKNOWN }
@@ -55,8 +69,15 @@ class Controls(
 
     private val camera = activity.getSystemService(CameraManager::class.java)
     private val audio = activity.getSystemService(AudioManager::class.java)
+    private val notes = activity.getSystemService(NotificationManager::class.java)
+    private val power = activity.getSystemService(PowerManager::class.java)
+    private val places = activity.getSystemService(LocationManager::class.java)
+    private val alarms = activity.getSystemService(AlarmManager::class.java)
+    private val phone: TelephonyManager? = activity.getSystemService(TelephonyManager::class.java)
     private val wifi = activity.applicationContext.getSystemService(WifiManager::class.java)
     private val bluetooth: BluetoothAdapter? = activity.getSystemService(BluetoothManager::class.java)?.adapter
+    private val nfc: NfcAdapter? = try { NfcAdapter.getDefaultAdapter(activity) } catch (e: RuntimeException) { null }
+    private val memory = activity.getSharedPreferences("controls", Context.MODE_PRIVATE)
     private val torchId: String? = try {
         camera.cameraIdList.firstOrNull {
             val about = camera.getCameraCharacteristics(it)
@@ -68,6 +89,17 @@ class Controls(
         null
     }
     private var torchOn = false
+
+    /** The switches that make sense on this phone, in the usual order. */
+    val available: List<String> = Theme.CONTROLS.filter {
+        when (it) {
+            "data" -> activity.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+            "nfc" -> nfc != null
+            "torch" -> torchId != null
+            "bluetooth" -> bluetooth != null
+            else -> true
+        }
+    }
 
     /** A switch that was pressed and has not finished yet: what it will be, and until when to believe that. */
     private class Wish(val on: Boolean, val until: Long)
@@ -99,15 +131,24 @@ class Controls(
         camera.registerTorchCallback(torch, ui)
         activity.registerReceiver(news, IntentFilter().apply {
             addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction(WifiManager.RSSI_CHANGED_ACTION)
+            addAction("android.net.wifi.WIFI_AP_STATE_CHANGED")
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED)
             addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
             addAction(LocationManager.MODE_CHANGED_ACTION)
             addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+            addAction(AudioManager.ACTION_HEADSET_PLUG)
+            addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+            addAction(AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED)
+            addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
             addAction("android.media.VOLUME_CHANGED_ACTION")
         })
-        for (name in listOf(Settings.System.ACCELEROMETER_ROTATION, Settings.System.SCREEN_BRIGHTNESS)) {
-            activity.contentResolver.registerContentObserver(Settings.System.getUriFor(name), false, written)
-        }
+        val watched = listOf(
+            Settings.System.ACCELEROMETER_ROTATION, Settings.System.SCREEN_BRIGHTNESS,
+            Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_OFF_TIMEOUT
+        ).map { Settings.System.getUriFor(it) } + Settings.Global.getUriFor("mobile_data")
+        for (place in watched) activity.contentResolver.registerContentObserver(place, false, written)
     }
 
     fun stop() {
@@ -122,33 +163,63 @@ class Controls(
 
     fun isOn(id: String): Boolean = when (id) {
         "wifi" -> wifi?.wifiState == WifiManager.WIFI_STATE_ENABLED
+        "data" -> dataOn()
         "bluetooth" -> bluetooth?.isEnabled == true
+        "airplane" -> global(Settings.Global.AIRPLANE_MODE_ON, 0) != 0
         "torch" -> torchOn
         "sound" -> audio.ringerMode == AudioManager.RINGER_MODE_NORMAL
+        "dnd" -> notes.currentInterruptionFilter > NotificationManager.INTERRUPTION_FILTER_ALL
         "rotate" -> system(Settings.System.ACCELEROMETER_ROTATION, 0) == 1
-        "location" -> activity.getSystemService(LocationManager::class.java)?.isLocationEnabled == true
-        "saver" -> activity.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
+        "dark" -> activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        "location" -> places?.isLocationEnabled == true
+        "saver" -> power?.isPowerSaveMode == true
+        "hotspot" -> hotspotOn()
+        "auto" -> system(Settings.System.SCREEN_BRIGHTNESS_MODE, 0) == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+        "sync" -> ContentResolver.getMasterSyncAutomatically()
+        "awake" -> system(Settings.System.SCREEN_OFF_TIMEOUT, 0) >= LONG
+        "nfc" -> try { nfc?.isEnabled == true } catch (e: RuntimeException) { false }
+        "alarm" -> alarms?.nextAlarmClock != null
         else -> false
     }
 
     val vibrates: Boolean get() = audio.ringerMode == AudioManager.RINGER_MODE_VIBRATE
+    val silent: Boolean get() = audio.ringerMode == AudioManager.RINGER_MODE_SILENT
 
-    fun list(ids: List<String>): List<Control> = ids.map { id ->
+    private fun dataOn(): Boolean = try {
+        phone?.isDataEnabled == true
+    } catch (e: RuntimeException) {
+        global("mobile_data", 1) == 1
+    }
+
+    /** Lists the switches with these names, in this order. */
+    fun list(ids: List<String>): List<Control> = ids.filter { it in available }.map { id ->
         val real = isOn(id)
         val wish = wishes[id]
         val waiting = wish != null && wish.on != real && SystemClock.elapsedRealtime() < wish.until
         if (wish != null && !waiting) wishes.remove(id)
         val on = if (waiting) wish!!.on else real
-        val glyph = if (id == "sound" && vibrates) "vibrate" else if (id in NAMES) id else "settings"
+        val glyph = when {
+            id == "sound" && vibrates -> "vibrate"
+            id == "sound" && silent -> "silent"
+            else -> id
+        }
         val label = when {
             waiting -> if (on) "Turning on" else "Turning off"
             id == "sound" -> if (on) "Sound on" else if (vibrates) "Vibrate" else "Silent"
-            else -> NAMES[id] ?: "Settings"
+            id == "alarm" -> nextAlarm() ?: "Alarm"
+            else -> NAMES[id] ?: id
         }
         Control(id, glyph, label, on)
     }
 
+    private fun nextAlarm(): String? {
+        val at = alarms?.nextAlarmClock?.triggerTime ?: return null
+        val day = android.text.format.DateFormat.is24HourFormat(activity)
+        return SimpleDateFormat(if (day) "H:mm" else "h:mm a", Locale.getDefault()).format(Date(at))
+    }
+
     private fun system(name: String, other: Int) = Settings.System.getInt(activity.contentResolver, name, other)
+    private fun global(name: String, other: Int) = Settings.Global.getInt(activity.contentResolver, name, other)
 
     // ---- switching ----
 
@@ -157,6 +228,7 @@ class Controls(
         val answer = when (id) {
             "wifi" -> directly(id, on) { wifi != null && wifi.setWifiEnabled(on) }
             "bluetooth" -> directly(id, on) { bluetooth != null && if (on) bluetooth.enable() else bluetooth.disable() }
+            "data", "airplane", "dark", "nfc" -> throughHelper(id, on)
             "location" -> secretly {
                 Settings.Secure.putInt(
                     activity.contentResolver, Settings.Secure.LOCATION_MODE,
@@ -166,10 +238,20 @@ class Controls(
             "saver" -> secretly { Settings.Global.putInt(activity.contentResolver, "low_power", if (on) 1 else 0) }
             "torch" -> switchTorch()
             "sound" -> switchSound()
-            "rotate" -> if (!canWrite()) Answer.ALLOW_WRITING else {
-                Settings.System.putInt(activity.contentResolver, Settings.System.ACCELEROMETER_ROTATION, if (on) 1 else 0)
+            "dnd" -> switchQuiet(on)
+            "rotate" -> write { put(Settings.System.ACCELEROMETER_ROTATION, if (on) 1 else 0) }
+            "auto" -> write {
+                put(
+                    Settings.System.SCREEN_BRIGHTNESS_MODE,
+                    if (on) Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC else Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
+                )
+            }
+            "awake" -> write { stayAwake(on) }
+            "sync" -> {
+                ContentResolver.setMasterSyncAutomatically(on)
                 Answer.DONE
             }
+            "camera", "calculator" -> Answer.OPEN_APP
             else -> {
                 openPage(id)
                 Answer.DONE
@@ -196,7 +278,11 @@ class Controls(
     /** Switches as an app, or through the helper if the phone does not let apps do it. */
     private fun directly(id: String, on: Boolean, job: () -> Boolean): Answer {
         if (attempt(job)) return Answer.DONE
-        if (!SwitchHelper.ready) return Answer.REFUSED
+        return if (throughHelper(id, on) == Answer.DONE) Answer.DONE else Answer.REFUSED
+    }
+
+    private fun throughHelper(id: String, on: Boolean): Answer {
+        if (!SwitchHelper.canDo(id)) return Answer.NEEDS_HELPER
         SwitchHelper.ask("$id-${if (on) "on" else "off"}")
         return Answer.DONE
     }
@@ -210,14 +296,11 @@ class Controls(
     }
 
     /** These are the reasons in Android's own code. A phone maker can add more. */
-    fun whyRefused(id: String): Block {
-        val global = Settings.Global.getInt(activity.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0)
-        return when {
-            id == "wifi" && global != 0 -> Block.AIRPLANE
-            id == "wifi" && hotspotOn() -> Block.HOTSPOT
-            refusal.isNotEmpty() || id == "wifi" && !mayChangeWifi() -> Block.PERMISSION
-            else -> Block.UNKNOWN
-        }
+    fun whyRefused(id: String): Block = when {
+        id == "wifi" && isOn("airplane") -> Block.AIRPLANE
+        id == "wifi" && hotspotOn() -> Block.HOTSPOT
+        refusal.isNotEmpty() || id == "wifi" && !mayChangeWifi() -> Block.PERMISSION
+        else -> Block.UNKNOWN
     }
 
     private fun hotspotOn(): Boolean = try {
@@ -244,6 +327,25 @@ class Controls(
     fun hasComputerPermission() =
         activity.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED
 
+    private fun write(job: () -> Unit): Answer {
+        if (!canWrite()) return Answer.ALLOW_WRITING
+        job()
+        return Answer.DONE
+    }
+
+    private fun put(name: String, value: Int) = Settings.System.putInt(activity.contentResolver, name, value)
+
+    /** Keeps the screen on for half an hour at a time, and remembers how long it was before. */
+    private fun stayAwake(on: Boolean) {
+        val name = Settings.System.SCREEN_OFF_TIMEOUT
+        if (on) {
+            memory.edit().putInt("timeout", system(name, 60_000)).apply()
+            put(name, LONG)
+        } else {
+            put(name, memory.getInt("timeout", 60_000).takeIf { it < LONG } ?: 60_000)
+        }
+    }
+
     private fun switchTorch(): Answer {
         val id = torchId ?: return Answer.NO_TORCH
         return try {
@@ -257,28 +359,60 @@ class Controls(
     }
 
     private fun switchSound(): Answer = try {
-        // Full silence needs an extra permission, so this switches between sound and vibration.
+        // Full silence is what Do Not Disturb is for, so this switches between sound and vibration.
         audio.ringerMode = if (isOn("sound")) AudioManager.RINGER_MODE_VIBRATE else AudioManager.RINGER_MODE_NORMAL
         Answer.DONE
     } catch (e: SecurityException) {
         Answer.DO_NOT_DISTURB
     }
 
+    private fun switchQuiet(on: Boolean): Answer {
+        // Android gives this together with the permission to read notifications.
+        if (!notes.isNotificationPolicyAccessGranted) return Answer.ALLOW_QUIET
+        return if (attempt {
+                notes.setInterruptionFilter(
+                    if (on) NotificationManager.INTERRUPTION_FILTER_PRIORITY else NotificationManager.INTERRUPTION_FILTER_ALL
+                )
+                true
+            }) Answer.DONE else Answer.ALLOW_QUIET
+    }
+
     /** The phone's own page for a switch, for example to choose another Wi-Fi network. */
     fun openPage(id: String) {
         val action = when (id) {
             "wifi" -> Settings.ACTION_WIFI_SETTINGS
+            "data" -> if (Build.VERSION.SDK_INT >= 28) Settings.ACTION_DATA_USAGE_SETTINGS else Settings.ACTION_WIRELESS_SETTINGS
             "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            "airplane" -> Settings.ACTION_AIRPLANE_MODE_SETTINGS
             "sound" -> Settings.ACTION_SOUND_SETTINGS
-            "rotate" -> Settings.ACTION_DISPLAY_SETTINGS
+            "dnd" -> "android.settings.ZEN_MODE_SETTINGS"
+            "rotate", "auto", "dark", "awake" -> Settings.ACTION_DISPLAY_SETTINGS
             "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
             "saver" -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            "hotspot" -> "android.settings.TETHER_SETTINGS"
+            "sync" -> Settings.ACTION_SYNC_SETTINGS
+            "nfc" -> Settings.ACTION_NFC_SETTINGS
+            "cast" -> Settings.ACTION_CAST_SETTINGS
+            "alarm" -> AlarmClock.ACTION_SHOW_ALARMS
+            "timer" -> AlarmClock.ACTION_SHOW_TIMERS
+            "camera" -> MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA
             else -> Settings.ACTION_SETTINGS
         }
+        for (page in listOf(action, if (id == "hotspot") Settings.ACTION_WIRELESS_SETTINGS else Settings.ACTION_SETTINGS)) {
+            try {
+                activity.startActivity(Intent(page))
+                return
+            } catch (e: RuntimeException) {
+                // This phone has no such page, so try the next one.
+            }
+        }
+    }
+
+    fun askForQuiet() {
         try {
-            activity.startActivity(Intent(action))
+            activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
         } catch (e: RuntimeException) {
-            activity.startActivity(Intent(Settings.ACTION_SETTINGS))
+            openPage("dnd")
         }
     }
 
@@ -300,11 +434,10 @@ class Controls(
         get() = ((system(Settings.System.SCREEN_BRIGHTNESS, 128) - 1) / 254f).coerceIn(0f, 1f).pow(1 / 2.2f)
         set(value) {
             if (!canWrite()) return
-            val r = activity.contentResolver
             val level = 1 + (254 * value.pow(2.2f)).roundToInt()
             if (level == system(Settings.System.SCREEN_BRIGHTNESS, -1)) return
-            Settings.System.putInt(r, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
-            Settings.System.putInt(r, Settings.System.SCREEN_BRIGHTNESS, level)
+            put(Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+            put(Settings.System.SCREEN_BRIGHTNESS, level)
         }
 
     var volume: Float
@@ -324,10 +457,14 @@ class Controls(
 
     companion object {
         private const val PATIENCE = 6000L
-        private val SLOW = setOf("wifi", "bluetooth", "location", "saver")
-        private val NAMES = mapOf(
-            "wifi" to "Wi-Fi", "bluetooth" to "Bluetooth", "torch" to "Torch", "sound" to "Sound",
-            "rotate" to "Rotate", "location" to "Location", "saver" to "Saver", "settings" to "Settings"
+        private const val LONG = 30 * 60_000
+        private val SLOW = setOf("wifi", "data", "bluetooth", "airplane", "dark", "nfc", "location", "saver")
+        val NAMES = mapOf(
+            "wifi" to "Wi-Fi", "data" to "Mobile data", "bluetooth" to "Bluetooth", "airplane" to "Airplane", "torch" to "Torch",
+            "sound" to "Sound", "dnd" to "Quiet", "rotate" to "Rotate", "dark" to "Dark", "saver" to "Saver",
+            "location" to "Location", "hotspot" to "Hotspot", "auto" to "Auto light", "sync" to "Sync", "awake" to "Stay awake",
+            "nfc" to "NFC", "alarm" to "Alarm", "timer" to "Timer", "camera" to "Camera", "calculator" to "Calculator",
+            "cast" to "Cast", "settings" to "Settings"
         )
     }
 }

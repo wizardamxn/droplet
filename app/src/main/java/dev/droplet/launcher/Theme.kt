@@ -43,8 +43,21 @@ class Slot(
     val rgb: FloatArray,
     val x: Float,
     val y: Float,
-    val showLabel: Boolean
+    val showLabel: Boolean,
+    /** Stays in place while the pages move. */
+    val dock: Boolean = false,
+    /** Which block of icons it belongs to, and where it is in there. */
+    val group: Int = 0,
+    val column: Int = 0,
+    val row: Int = 0
 )
+
+/** Rows and columns of places. Positions are in the design's own units. */
+class Grid(
+    val x: Float, val y: Float, val width: Float, val columns: Int, val rows: Int, val rowHeight: Float, val labels: Boolean
+) {
+    val cell: Float get() = width / columns
+}
 
 class TextSpec(
     val kind: String,
@@ -63,6 +76,8 @@ class PanelSpec(
     val title: String,
     val items: List<String>,
     val controls: List<String>,
+    /** Switches in one row. Two rows show at first, the others after a tap. */
+    val columns: Int,
     val onColor: Int?,
     val corners: List<FloatArray>
 )
@@ -77,8 +92,41 @@ class Home(
     val slots: List<Slot>,
     val texts: List<TextSpec>,
     val pool: PoolSpec?,
-    val search: SearchSpec?
-)
+    val search: SearchSpec?,
+    /** The blocks of icons on the first page, by [Slot.group]. */
+    val groups: List<Grid>,
+    /** The places on every page after the first. */
+    val more: Grid,
+    /** Everything below this line stays in place while the pages move. */
+    val split: Float
+) {
+    private val dock = slots.filter { it.dock }
+    private val others = HashMap<Int, List<Slot>>()
+
+    /** The places on a page, counted from 0. The first page is the theme's own, and all pages share the dock. */
+    @Synchronized fun slots(page: Int): List<Slot> = if (page == 0) slots else others.getOrPut(page) {
+        List(more.columns * more.rows) { i ->
+            val column = i % more.columns
+            val row = i / more.columns
+            Slot(
+                app = name(page, i), icon = null, label = null, rgb = Theme.CLEAR,
+                x = more.x + more.cell * (column + 0.5f), y = more.y + more.rowHeight * row,
+                showLabel = more.labels, dock = false, group = MORE, column = column, row = row
+            )
+        } + dock
+    }
+
+    /** The block of places that a slot belongs to. */
+    fun grid(slot: Slot): Grid = if (slot.group == MORE) more else groups[slot.group]
+
+    companion object {
+        const val PAGE = "page "
+        const val MORE = -1
+
+        /** The name of a place on a page after the first, both counted from 0. */
+        fun name(page: Int, place: Int) = "$PAGE${page + 1}/$place"
+    }
+}
 
 class Theme(
     val id: String,
@@ -106,7 +154,11 @@ class Theme(
         /** Colour of a droplet that shows an app's own icon. */
         val CLEAR = floatArrayOf(0.75f, 0.84f, 0.88f)
         val PANEL_ITEMS = listOf("controls", "brightness", "volume", "music", "notifications")
-        val CONTROLS = listOf("wifi", "bluetooth", "torch", "sound", "rotate", "location", "saver", "settings")
+        /** Every switch there is, in the order used for those that a theme does not mention. */
+        val CONTROLS = listOf(
+            "wifi", "data", "bluetooth", "airplane", "torch", "sound", "dnd", "rotate", "dark", "saver", "location", "hotspot",
+            "auto", "sync", "awake", "nfc", "alarm", "timer", "camera", "calculator", "cast", "settings"
+        )
 
         /** Reads the drawings that every theme can use without having its own. */
         fun readGlyphs(text: String): Map<String, String> {
@@ -189,9 +241,9 @@ class Theme(
         }
 
         private fun panel(files: ThemeFiles): PanelSpec {
-            if (files.bytes("panel.json") == null) return PanelSpec("Notifications", PANEL_ITEMS, CONTROLS, null, ROUND)
+            if (files.bytes("panel.json") == null) return PanelSpec("Notifications", PANEL_ITEMS, CONTROLS, 5, null, ROUND)
             val root = open(files, "panel.json")
-            root.allow("title", "items", "controls", "onColor", "corners")
+            root.allow("title", "items", "controls", "columns", "onColor", "corners")
             val corners = root.list("corners", false).mapIndexed { i, item ->
                 val row = item as? JSONArray
                 val numbers = row?.let { r -> List(r.length()) { r.optDouble(it, Double.NaN).toFloat() } }
@@ -204,6 +256,7 @@ class Theme(
                 title = root.text("title", "Notifications"),
                 items = names(root, "items", PANEL_ITEMS),
                 controls = names(root, "controls", CONTROLS),
+                columns = root.number("columns", 3f, 6f, 5f).toInt(),
                 onColor = if (root.has("onColor")) root.color("onColor") else null,
                 corners = corners.ifEmpty { ROUND }
             )
@@ -235,17 +288,22 @@ class Theme(
         private fun home(
             root: Node, colors: Map<String, FloatArray>, glyphs: Map<String, String>, textColor: Int
         ): Home {
-            root.allow("width", "height", "items")
+            root.allow("width", "height", "items", "pages")
             val width = root.number("width", 100f, 2000f)
             val height = root.number("height", 100f, 4000f)
             val slots = ArrayList<Slot>()
+            val groups = ArrayList<Grid>()
+            val docks = ArrayList<Boolean?>()
             val texts = ArrayList<TextSpec>()
             var pool: PoolSpec? = null
             var search: SearchSpec? = null
             for (item in root.children("items")) {
                 when (val type = item.text("type")) {
                     "clock", "date", "battery", "text" -> texts.add(text(item, type, textColor))
-                    "icons" -> icons(item, colors, glyphs, slots)
+                    "icons" -> {
+                        docks.add(if (item.has("dock")) item.flag("dock", false) else null)
+                        icons(item, colors, glyphs, slots, groups)
+                    }
                     "pool" -> {
                         if (pool != null) throw item.problem("there can be only one pool")
                         item.allow("type", "y", "bump", "bumpX", "bumpWidth")
@@ -271,7 +329,50 @@ class Theme(
             if (slots.size > MAX_ICONS) {
                 throw ThemeProblem("home.json", "there are ${slots.size} icons, and the limit is $MAX_ICONS")
             }
-            return Home(width, height, slots, texts, pool, search)
+            val dock = dock(groups, docks, pool)
+            val placed = slots.map { s ->
+                if (s.group != dock) s
+                else Slot(s.app, s.icon, s.label, s.rgb, s.x, s.y, s.showLabel, true, s.group, s.column, s.row)
+            }
+            val fixed = placed.filter { it.dock }
+            val more = morePages(root.optionalChild("pages"), groups.filterIndexed { i, _ -> i != dock }, fixed.size, width, height)
+            // The line between what moves and what stays lies between the last row and the dock.
+            val ceiling = listOfNotNull(
+                fixed.minOfOrNull { it.y - 60f }, pool?.let { it.y - it.bump - 26f }, search?.takeIf { dock >= 0 }?.let { it.y - 30f }
+            ).minOrNull()
+            val floor = more.y + more.rowHeight * (more.rows - 1) + 62f
+            val split = if (dock < 0 || ceiling == null) height * 2f else if (floor < ceiling) (floor + ceiling) / 2f else ceiling
+            return Home(width, height, placed, texts, pool, search, groups, more, split)
+        }
+
+        /** Which block of icons is the dock: the one that says so, or else the lowest one if it has no names. -1 for none. */
+        private fun dock(groups: List<Grid>, said: List<Boolean?>, pool: PoolSpec?): Int {
+            val chosen = said.indexOf(true)
+            if (chosen >= 0 || groups.size < 2) return chosen
+            val low = groups.indices.maxByOrNull { groups[it].y } ?: return -1
+            if (said[low] == false) return -1
+            return if (!groups[low].labels || pool != null && groups[low].y > pool.y) low else -1
+        }
+
+        /** The places on the pages after the first: as the theme says, or else its biggest block, continued up to the top. */
+        private fun morePages(item: Node?, blocks: List<Grid>, dock: Int, width: Float, height: Float): Grid {
+            val main = blocks.maxByOrNull { it.columns * it.rows } ?: Grid(18f, 130f, width - 36f, 4, 5, 113f, true)
+            var top = main.y
+            while (top - main.rowHeight >= 96f) top -= main.rowHeight
+            val rows = main.rows + Math.round((main.y - top) / main.rowHeight)
+            item?.allow("x", "y", "width", "columns", "rows", "rowHeight", "labels")
+            val columns = item?.number("columns", 1f, 8f, main.columns.toFloat())?.toInt() ?: main.columns
+            val fits = ((MAX_ICONS - dock) / columns).coerceAtLeast(1)
+            val asked = item?.number("rows", 1f, 12f, minOf(rows, fits).toFloat())?.toInt() ?: minOf(rows, fits)
+            if (asked > fits) throw item!!.problem("$asked rows of $columns are too many. With the dock, a page can hold $MAX_ICONS icons")
+            return Grid(
+                x = item?.number("x", -500f, 4000f, main.x) ?: main.x,
+                y = item?.number("y", -500f, height, top) ?: top,
+                width = item?.number("width", 20f, 4000f, main.width) ?: main.width,
+                columns = columns, rows = asked,
+                rowHeight = item?.number("rowHeight", 20f, 600f, main.rowHeight) ?: main.rowHeight,
+                labels = item?.flag("labels", main.labels) ?: main.labels
+            )
         }
 
         private fun text(item: Node, kind: String, themeColor: Int): TextSpec {
@@ -305,16 +406,19 @@ class Theme(
         }
 
         private fun icons(
-            item: Node, colors: Map<String, FloatArray>, glyphs: Map<String, String>, out: ArrayList<Slot>
+            item: Node, colors: Map<String, FloatArray>, glyphs: Map<String, String>, out: ArrayList<Slot>,
+            groups: ArrayList<Grid>
         ) {
-            item.allow("type", "x", "y", "width", "columns", "rowHeight", "labels", "apps")
+            item.allow("type", "x", "y", "width", "columns", "rowHeight", "labels", "dock", "apps")
             val x = item.number("x", -500f, 4000f)
             val y = item.number("y", -500f, 6000f)
             val width = item.number("width", 20f, 4000f)
             val columns = item.number("columns", 1f, 10f).toInt()
             val rowHeight = item.number("rowHeight", 20f, 600f, 113f)
             val labels = item.flag("labels", true)
-            for ((i, app) in item.children("apps").withIndex()) {
+            val apps = item.children("apps")
+            groups.add(Grid(x, y, width, columns, ((apps.size + columns - 1) / columns).coerceAtLeast(1), rowHeight, labels))
+            for ((i, app) in apps.withIndex()) {
                 app.allow("app", "icon", "label", "color")
                 val name = app.text("app")
                 val icon = app.text("icon", if (name in glyphs) name else "").ifEmpty { null }
@@ -335,7 +439,10 @@ class Theme(
                         },
                         x = x + width / columns * (i % columns + 0.5f),
                         y = y + rowHeight * (i / columns),
-                        showLabel = labels
+                        showLabel = labels,
+                        group = groups.size - 1,
+                        column = i % columns,
+                        row = i / columns
                     )
                 )
             }

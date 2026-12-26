@@ -145,6 +145,9 @@ void main() {
         ink = mix(ink, mark, h);
     }
 
+    // How solid the glass is here. While the pages move, only this part of the picture moves with them.
+    float solidity = 0.0;
+
     if (D < SHADOW_REACH) {
         // Before normalising, G fades out halfway between droplets, which keeps shadows seamless.
         float ds = D - 8.0 * G.y;
@@ -171,7 +174,8 @@ void main() {
 
             body = clamp(body, 0.0, 1.0) * (1.0 - ink.a) + ink.rgb;
             c = mix(c, body, cover);
+            solidity = cover;
         }
     }
-    outColor = vec4(c, 1.0);
+    outColor = vec4(c, solidity);
 }

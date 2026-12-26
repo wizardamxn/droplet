@@ -40,10 +40,14 @@ class Frost(private val root: ViewGroup, private val surface: SurfaceView, priva
         for (i in 0 until root.childCount) {
             val v = root.getChildAt(i)
             if (v === surface || v in hidden || v.visibility != View.VISIBLE) continue
-            c.save()
+            val state = c.save()
             c.translate(v.x, v.y)
-            v.draw(c)
-            c.restore()
+            try {
+                v.draw(c)
+            } catch (e: RuntimeException) {
+                // Some widgets cannot be drawn into a picture. The rest still can.
+            }
+            c.restoreToCount(state)
         }
         val pixels = IntArray(glass.width * glass.height)
         glass.getPixels(pixels, 0, glass.width, 0, 0, glass.width, glass.height)

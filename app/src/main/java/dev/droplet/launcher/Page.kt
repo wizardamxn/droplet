@@ -28,6 +28,9 @@ abstract class Block {
     /** Moves whatever moves by itself. Returns true while another frame is needed. */
     open fun advance(ms: Float): Boolean = false
 
+    /** Its height is changing, so the blocks below have to move too. */
+    open val growing: Boolean get() = false
+
     open fun hold(x: Float, y: Float): Boolean = false
 
     /** Return true to follow the finger from here on, like a slider does. */
@@ -230,7 +233,12 @@ class Page(private val side: Float, private val gap: Float, private val refresh:
     /** Moves whatever is still moving. Returns true while another frame is needed. */
     fun advance(ms: Float): Boolean {
         var busy = false
-        for (b in blocks) if (b.advance(ms)) busy = true
+        var moved = false
+        for (b in blocks) {
+            if (b.growing) moved = true
+            if (b.advance(ms)) busy = true
+        }
+        if (moved) arrange()
         if (speed != 0f && mode == Mode.NONE) {
             val before = scroll
             scroll = (scroll + speed * ms).coerceIn(0f, furthest)

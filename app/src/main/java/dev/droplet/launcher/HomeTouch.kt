@@ -32,9 +32,14 @@ class HomeTouch(private val host: Host) {
         fun pull(side: Side): Boolean
         fun pulling(by: Float, across: Float)
         fun pulled(speed: Float)
+
+        /** The home pages start to follow the finger. False if there is no page on that side. */
+        fun turn(next: Boolean): Boolean
+        fun turning(by: Float, y: Float)
+        fun turned(speed: Float)
     }
 
-    private enum class Mode { NONE, WAIT, HELD, CARRY, PULL }
+    private enum class Mode { NONE, WAIT, HELD, CARRY, PULL, TURN }
 
     private var mode = Mode.NONE
     private var side = Side.TOP
@@ -85,6 +90,14 @@ class HomeTouch(private val host: Host) {
                 lastTime = time
                 host.pulling(lead + now * ratio, across(x, y))
             }
+            Mode.TURN -> {
+                val now = x - fromX
+                val dt = time - lastTime
+                if (dt > 0) speed = speed * 0.35f + (now - last) / dt * 0.65f
+                last = now
+                lastTime = time
+                host.turning(now, y)
+            }
             Mode.NONE -> {}
         }
     }
@@ -97,6 +110,15 @@ class HomeTouch(private val host: Host) {
             abs(dy) >= abs(dx) -> if (dy > 0f) Side.TOP else Side.BOTTOM
             dx > 0f -> Side.LEFT
             else -> Side.POINT
+        }
+        if ((side == Side.LEFT || side == Side.POINT) && host.turn(side == Side.POINT)) {
+            mode = Mode.TURN
+            fromX = x
+            last = 0f
+            lastTime = time
+            speed = 0f
+            host.turning(0f, y)
+            return
         }
         if (side == Side.POINT || !host.pull(side)) {
             mode = Mode.NONE
@@ -139,6 +161,7 @@ class HomeTouch(private val host: Host) {
             Mode.HELD -> host.release()
             Mode.CARRY -> host.drop()
             Mode.PULL -> host.pulled(if (time - lastTime > 70) 0f else speed * ratio)
+            Mode.TURN -> host.turned(if (time - lastTime > 70) 0f else speed)
             Mode.NONE -> {}
         }
     }
@@ -150,6 +173,7 @@ class HomeTouch(private val host: Host) {
             Mode.WAIT, Mode.HELD, Mode.CARRY -> host.release()
             // Something else took the finger, so go by how far the page is.
             Mode.PULL -> host.pulled(0f)
+            Mode.TURN -> host.turned(0f)
             Mode.NONE -> {}
         }
     }

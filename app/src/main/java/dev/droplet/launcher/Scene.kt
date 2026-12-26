@@ -10,14 +10,16 @@ import kotlin.math.sqrt
 
 /**
  * An icon ready to show: its place in the theme, its name, its picture's place on the icon sheet,
- * its colour, and the apps whose notifications it counts.
+ * its colour, the apps whose notifications it counts, and the picture itself with a name that tells it from others.
  */
 class HomeIcon(
     val slot: Slot,
     val label: String,
     val cell: Int,
     val rgb: FloatArray = slot.rgb,
-    val packages: Set<String> = emptySet()
+    val packages: Set<String> = emptySet(),
+    val key: String = "",
+    val picture: Any? = null
 )
 
 /** One liquid icon and the springs that move it. */
@@ -46,8 +48,11 @@ class Droplet(val icon: HomeIcon, val index: Int, val shape: FloatArray) {
     val box = FloatArray(4)
     var reach = 0f
 
+    /** Not on this page at the moment, because it is being carried over another one. */
+    var hidden = false
+
     val awayFromHome: Boolean
-        get() = held || (x - homeX) * (x - homeX) + (y - homeY) * (y - homeY) > 49f
+        get() = held || hidden || (x - homeX) * (x - homeX) + (y - homeY) * (y - homeY) > 49f
 }
 
 /**
@@ -57,7 +62,11 @@ class Droplet(val icon: HomeIcon, val index: Int, val shape: FloatArray) {
 class Scene(val theme: Theme, icons: List<HomeIcon>) {
 
     companion object {
-        const val MAX = Theme.MAX_ICONS
+        /** One more than the theme's places: a droplet that visits from another page or from the app list. */
+        const val MAX = Theme.MAX_ICONS + 1
+
+        /** The visitor's picture has the last place on the icon sheet. */
+        const val GUEST_CELL = 63
         const val TILE = 32f
         const val PER_TILE = 8
         const val FLOATS_PER_VERTEX = 11
@@ -71,7 +80,117 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
         private set
 
     val droplets: List<Droplet> = icons.mapIndexed { i, icon ->
-        Droplet(icon, i, theme.outlines[(i * 2) % theme.outlines.size])
+        Droplet(icon, i, theme.outlines[(number(icon.slot) * 2) % theme.outlines.size])
+    }
+
+    /** The outline depends on the place, so the dock looks the same on every page. */
+    private fun number(slot: Slot): Int {
+        val i = theme.home.slots.indexOf(slot)
+        return if (i >= 0) i else slot.row * theme.home.more.columns + slot.column
+    }
+
+    /** A droplet that is carried over this page and has no place on it yet. */
+    @Volatile var guest: Droplet? = null
+        private set
+
+    /** The droplets of the page and the guest. */
+    private var crowd: List<Droplet> = droplets
+
+    /** Lets a droplet from somewhere else follow the finger on this page. Its picture has to be on the sheet already. */
+    fun invite(key: String, rgb: FloatArray, x: Float, y: Float): Droplet {
+        dismiss()
+        val slot = Slot("", null, null, rgb, 0f, 0f, false)
+        val d = Droplet(HomeIcon(slot, "", GUEST_CELL, rgb, key = key), droplets.size, theme.outlines[(droplets.size * 2) % theme.outlines.size])
+        d.radius = theme.radius * min(width / theme.home.width, height / theme.home.height)
+        d.x = x
+        d.y = y
+        d.homeX = x
+        d.homeY = y
+        d.pullX = x
+        d.pullY = y
+        d.held = true
+        d.press = 1f
+        // Whatever the last guest left behind does not count.
+        blob.fill(Float.NaN, d.index * 4, d.index * 4 + 4)
+        guest = d
+        crowd = droplets + d
+        grabbed = d
+        fingerDX = 0f
+        fingerDY = 0f
+        active = true
+        return d
+    }
+
+    fun dismiss() {
+        val d = guest ?: return
+        if (grabbed === d) grabbed = null
+        guest = null
+        crowd = droplets
+        // Draw the place it leaves once more.
+        repaint(d.box)
+        active = true
+    }
+
+    /** An area that has to be drawn again although nothing in it moves. */
+    private var waiting: FloatArray? = null
+
+    private fun repaint(box: FloatArray) {
+        val w = waiting
+        waiting = if (w == null) box.copyOf()
+        else floatArrayOf(min(w[0], box[0]), min(w[1], box[1]), max(w[2], box[2]), max(w[3], box[3]))
+    }
+
+    /** Takes a droplet off the page, or brings it back under the finger. */
+    fun hide(d: Droplet, away: Boolean) {
+        d.hidden = away
+        if (away) {
+            if (grabbed === d) grabbed = null
+            d.held = false
+            repaint(d.box)
+        }
+        active = true
+    }
+
+    fun carryOn(d: Droplet, x: Float, y: Float) {
+        d.hidden = false
+        d.held = true
+        d.x = x
+        d.y = y
+        d.vx = 0f
+        d.vy = 0f
+        d.pullX = x
+        d.pullY = y
+        grabbed = d
+        fingerDX = 0f
+        fingerDY = 0f
+        active = true
+    }
+
+    /** Lets go of a droplet, which from now on lives somewhere else on the page. */
+    fun moveHome(d: Droplet, x: Float, y: Float) {
+        d.homeX = x
+        d.homeY = y
+        d.held = false
+        if (grabbed === d) grabbed = null
+        target = null
+        active = true
+    }
+
+    /** Takes over where the droplets of the page before were, so that they flow to their new places. */
+    fun continueFrom(old: Scene) {
+        val from = ArrayList(old.crowd.filter { !it.hidden && it.icon.key.isNotEmpty() })
+        for (d in droplets) {
+            val o = from.filter { it.icon.key == d.icon.key }.minByOrNull { length(it.x - d.homeX, it.y - d.homeY) } ?: continue
+            from.remove(o)
+            d.x = o.x
+            d.y = o.y
+            d.vx = o.vx
+            d.vy = o.vy
+            d.ex = o.ex
+            d.ey = o.ey
+            d.press = o.press
+        }
+        active = true
     }
 
     /** How far past its edge a droplet can change the picture: its shadow, plus the pull of joining. */
@@ -130,6 +249,7 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
     val demoRunning: Boolean get() = demoTime >= 0f
 
     fun resize(w: Float, h: Float) {
+        dismiss()
         width = w
         height = h
         val home = theme.home
@@ -172,14 +292,14 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
 
     /** The other droplet whose place is under the held one, if any. */
     fun droppedOn(d: Droplet): Droplet? = droplets
-        .filter { it !== d }
+        .filter { it !== d && !it.hidden }
         .minByOrNull { length(it.homeX - d.x, it.homeY - d.y) }
         ?.takeIf { length(it.homeX - d.x, it.homeY - d.y) < it.radius * 0.8f }
 
     /** Picks up the droplet under the finger and returns it, or null if there is none. */
     fun touchDown(x: Float, y: Float): Droplet? {
         if (demoRunning) return null
-        val d = droplets.minByOrNull { length(it.x - x, it.y - y) }
+        val d = droplets.filter { !it.hidden }.minByOrNull { length(it.x - x, it.y - y) }
         if (d != null && length(d.x - x, d.y - y) < d.radius + 8f) {
             grabbed = d
             d.held = true
@@ -268,9 +388,14 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
         if (demoRunning) moveDemo(dt)
         var energy = 0f
         heldCount = 0
-        for (i in droplets.indices) if (droplets[i].held) held[heldCount++] = i
-        for (i in droplets.indices) {
-            val d = droplets[i]
+        for (i in crowd.indices) if (crowd[i].held) held[heldCount++] = i
+        for (i in crowd.indices) {
+            val d = crowd[i]
+            if (d.hidden) {
+                // It waits at home, so it is there when it comes back.
+                d.x = d.homeX; d.y = d.homeY; d.vx = 0f; d.vy = 0f
+                continue
+            }
             var tx = d.homeX
             var ty = d.homeY
             var k = 190f
@@ -283,7 +408,7 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
             } else {
                 // Surface tension: droplets lean towards one passing close by.
                 for (h in 0 until heldCount) {
-                    val o = droplets[held[h]]
+                    val o = crowd[held[h]]
                     val dx = o.x - d.homeX
                     val dy = o.y - d.homeY
                     val square = dx * dx + dy * dy
@@ -362,7 +487,9 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
         everything = false
         if (all) dirty.fill(true, 0, cols * rows) else dirty.fill(false, 0, cols * rows)
 
-        for (d in droplets) {
+        waiting?.let { markBox(it) }
+        waiting = null
+        for (d in crowd) {
             val o = d.index * 4
             val det = 1f / (1f - d.ex * d.ex - d.ey * d.ey)
             val changed = put(blob, o, d.x) or
@@ -455,8 +582,9 @@ class Scene(val theme: Theme, icons: List<HomeIcon>) {
         dirtyRight = max(dirtyRight, x1)
         dirtyBottom = max(dirtyBottom, y1)
         var n = 0
-        for (i in droplets.indices) {
-            val d = droplets[i]
+        for (i in crowd.indices) {
+            val d = crowd[i]
+            if (d.hidden) continue
             if (d.box[0] > x1 || d.box[2] < x0 || d.box[1] > y1 || d.box[3] < y0) continue
             val dx = max(max(x0 - d.x, d.x - x1), 0f)
             val dy = max(max(y0 - d.y, d.y - y1), 0f)

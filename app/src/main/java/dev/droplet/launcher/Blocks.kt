@@ -34,16 +34,23 @@ class HeaderBlock(private val art: GlassArt, private val title: String, private 
 /** One switch in the panel. */
 class Control(val id: String, val glyph: String, val label: String, val on: Boolean)
 
-/** Round switches. They fill and wobble like drops when they change, so keep one block and [update] it. */
+/**
+ * Round switches. They fill and wobble like drops when they change, so keep one block and [update] it.
+ * Two rows show at first. The others open below them.
+ */
 class ControlsBlock(
     private val art: GlassArt,
+    private val columns: Int,
     private val press: (Control) -> Unit,
     private val more: (Control) -> Unit
 ) : Block() {
     private var controls: List<Control> = emptyList()
     private var level: List<Spring> = emptyList()
     private var jelly: List<Spring> = emptyList()
+    private val spread = Spring(300f, 0.82f)
     private var cell = 0f
+    private var radius = 32f
+    private var row = 98f
     private var lit = -1
 
     fun update(now: List<Control>) {
@@ -61,13 +68,26 @@ class ControlsBlock(
         controls = now
     }
 
+    private val first: Int get() = columns * 2
+    private val canGrow: Boolean get() = controls.size > first
+    private fun rows(count: Int) = (count + columns - 1) / columns
+
+    /** Closes the extra rows, for the next time the page opens. */
+    fun fold() = spread.jump(0f)
+
+    override val growing: Boolean get() = spread.value != spread.goal
+
     override fun height(width: Float): Float {
-        cell = width / 4f
-        return (controls.size + 3) / 4 * ROW - 6f
+        cell = width / columns
+        radius = minOf(32f, cell * 0.385f)
+        row = radius * 2f + 32f
+        val few = rows(minOf(controls.size, first)) * row
+        val all = rows(controls.size) * row
+        return few + (all - few) * spread.value.coerceAtLeast(0f) + if (canGrow) FOOT else -6f
     }
 
     override fun advance(ms: Float): Boolean {
-        var busy = false
+        var busy = spread.advance(ms, 0.004f)
         for (i in controls.indices) {
             jelly[i].goal = if (i == lit) 0.45f else 0f
             if (level[i].advance(ms, 0.004f)) busy = true
@@ -78,28 +98,57 @@ class ControlsBlock(
 
     override fun draw(c: Canvas, width: Float) {
         val on = art.theme.panel.onColor
+        c.save()
+        // While the page folds, the lower rows disappear behind the button instead of under it.
+        if (canGrow && spread.value < 1f) c.clipRect(-20f, -40f, width + 20f, tall - FOOT)
         for ((i, k) in controls.withIndex()) {
-            val x = cell * (i % 4 + 0.5f)
-            val y = i / 4 * ROW + 34f
+            // The rows that open come out one after the other.
+            val late = if (i < first) 0f else (i / columns - 2) * 0.13f
+            val seen = if (i < first) 1f else ((spread.value - late) / (1f - late)).coerceIn(0f, 1f)
+            if (seen <= 0f) continue
+            val x = cell * (i % columns + 0.5f)
+            val y = i / columns * row + radius + 2f
             val full = level[i].value.coerceIn(0f, 1f)
             val wobble = jelly[i].value
+            val size = 0.55f + 0.45f * seen
             c.save()
-            c.scale(1f + 0.17f * wobble, 1f - 0.12f * wobble, x, y)
-            if (full < 1f) art.droplet(c, x, y, 32f, i * 2 + 1, WHITE, 0.14f)
+            c.scale(size * (1f + 0.17f * wobble), size * (1f - 0.12f * wobble), x, y)
+            if (full < 1f) art.droplet(c, x, y, radius, i * 2 + 1, WHITE, 0.14f, seen)
             if (full > 0f) {
-                if (on != null) art.droplet(c, x, y, 32f, i * 2 + 1, rgb(on), 0.86f, full)
-                else art.droplet(c, x, y, 32f, i * 2 + 1, WHITE, 0.90f, full)
+                if (on != null) art.droplet(c, x, y, radius, i * 2 + 1, rgb(on), 0.86f, full * seen)
+                else art.droplet(c, x, y, radius, i * 2 + 1, WHITE, 0.90f, full * seen)
             }
-            art.glyph(c, k.glyph, x, y, 28f, if (on == null) GlassArt.mix(art.textColor, art.inkColor, full) else art.textColor)
+            val ink = if (on == null) GlassArt.mix(art.textColor, art.inkColor, full) else art.textColor
+            art.glyph(c, k.glyph, x, y, radius * 0.88f, GlassArt.alpha(ink, seen))
             c.restore()
-            art.text(c, k.label, x, y + 51f, 12f, 500, cell - 4f, CENTER)
+            art.text(
+                c, k.label, x, y + radius + 17f, if (columns > 4) 11f else 12f, 500, cell - 3f, CENTER,
+                GlassArt.alpha(art.textColor, seen)
+            )
+        }
+        c.restore()
+        if (canGrow) {
+            val y = tall - FOOT / 2f + 3f
+            val wide = spread.goal > 0.5f
+            val words = if (wide) "Fewer" else "${controls.size - first} more"
+            val w = art.width(words, 12.5f, 600) + 52f
+            art.pill(c, width / 2f - w / 2f, y - 14f, width / 2f + w / 2f, y + 14f, GlassArt.white(if (lit == FOOTER) 0.28f else 0.14f))
+            art.text(c, words, width / 2f - w / 2f + 16f, y + 4.4f, 12.5f, 600)
+            art.glyph(c, if (wide) "less" else "more", width / 2f + w / 2f - 19f, y, 16f, thick = 2.4f)
         }
     }
 
-    override fun touch(x: Float, y: Float) { lit = controls.indexOf(at(x, y) ?: return) }
+    override fun touch(x: Float, y: Float) {
+        lit = if (onFoot(y)) FOOTER else controls.indexOf(at(x, y) ?: return)
+    }
+
     override fun untouch() { lit = -1 }
 
     override fun tap(x: Float, y: Float): Boolean {
+        if (onFoot(y)) {
+            spread.goal = 1f - spread.goal
+            return true
+        }
         press(at(x, y) ?: return false)
         return true
     }
@@ -109,16 +158,20 @@ class ControlsBlock(
         return true
     }
 
+    private fun onFoot(y: Float) = canGrow && y > tall - FOOT
+
     private fun at(x: Float, y: Float): Control? {
-        if (cell == 0f || x < 0f || x >= cell * 4 || y < 0f) return null
-        return controls.getOrNull((y / ROW).toInt() * 4 + (x / cell).toInt())
+        if (cell == 0f || x < 0f || x >= cell * columns || y < 0f) return null
+        val i = (y / row).toInt() * columns + (x / cell).toInt()
+        return controls.getOrNull(i)?.takeIf { i < first || spread.goal > 0.5f }
     }
 
     private fun rgb(color: Int) =
         floatArrayOf((color shr 16 and 255) / 255f, (color shr 8 and 255) / 255f, (color and 255) / 255f)
 
     private companion object {
-        const val ROW = 98f
+        const val FOOT = 38f
+        const val FOOTER = -2
     }
 }
 

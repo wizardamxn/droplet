@@ -25,6 +25,15 @@ object SwitchHelper {
     /** The clock, in milliseconds. Tests replace it. */
     var now: () -> Long = { System.nanoTime() / 1_000_000 }
 
+    /** What the script on the phone can do. Version 1 knows Wi-Fi and Bluetooth only. */
+    var version = 0
+        private set
+
+    fun canDo(id: String) = ready && (version >= 2 || version == 1 && (id == "wifi" || id == "bluetooth"))
+
+    /** A script is there, but it is too old for this switch. */
+    fun tooOldFor(id: String) = ready && !canDo(id)
+
     /** True while the script waits for a request, or is just carrying one out. */
     val ready: Boolean get() = synchronized(lock) { waiting || now() - seen < BUSY }
 
@@ -41,7 +50,8 @@ object SwitchHelper {
     }
 
     /** Waits for the next request, at most [most] milliseconds. Called by the script, never on the main thread. */
-    fun next(most: Long = PATIENCE): String = synchronized(lock) {
+    fun next(most: Long = PATIENCE, version: Int = 1): String = synchronized(lock) {
+        this.version = version
         // Only the newest caller counts. An older one may belong to a script that is gone.
         val mine = ++turn
         lock.notifyAll()
@@ -81,7 +91,7 @@ class HelperProvider : ContentProvider() {
         if (caller != SHELL && caller != ROOT) throw SecurityException("Only a computer can use this")
         return Bundle().apply {
             when (method) {
-                "next" -> putString("wish", SwitchHelper.next())
+                "next" -> putString("wish", SwitchHelper.next(version = arg?.toIntOrNull() ?: 1))
                 "state" -> putString("helper", if (SwitchHelper.ready) "ready" else "away")
             }
         }
