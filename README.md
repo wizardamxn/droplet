@@ -44,6 +44,9 @@ vivo and Realme, have two more switches in the app's permissions: "Display on lo
 message says stays hidden until you allow it, unless the phone already shows it on its own lock screen. If the page fails to
 start three times in a row, it turns itself off.
 
+The page is made right after the screen goes dark, so that it is there when you come back. It keeps the phone awake for that
+for about half a second. The speed test's report tells how long it took.
+
 Settings can also put your wallpaper on the phone's own lock screen, on phones that let apps do that.
 
 ## Themes
@@ -91,7 +94,8 @@ Everything is in `app/src/main`.
 | `Blocks.kt`, `GlassArt.kt` | Everything drawn on those pages |
 | `LiveGlass.kt` | The glass of those pages, on Android 13 and newer |
 | `LockActivity.kt`, `LockPage.kt`, `LockBlocks.kt` | The page over the lock screen |
-| `LockWatch.kt` | Opens that page when the screen goes dark, and keeps its settings |
+| `LockWatch.kt`, `LockLook.kt` | Open that page when the screen goes dark, and keep everything it needs ready |
+| `LockState.kt`, `LockTimes.kt` | Decide when that page has to go, and measure if it is quick enough. No Android code |
 | `Relief.kt` | Turns the numbers of its clock into a shape for the glass |
 | `Panel.kt` | The notification centre and folders |
 | `GlassMenu.kt`, `MenuCard.kt`, `Frost.kt` | Glass menus and questions, and the blurred screen behind them |

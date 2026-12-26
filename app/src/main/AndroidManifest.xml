@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <!-- Only for the lock page, which has to open while another app is in front. You allow it yourself in Settings. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- So the lock page is finished before the phone sleeps. For half a second each time, and never more than three. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Only opens Android's own question about removing an app. -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
 

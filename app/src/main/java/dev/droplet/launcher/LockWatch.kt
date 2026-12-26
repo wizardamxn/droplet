@@ -8,6 +8,8 @@ import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioManager
+import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import java.io.File
 import java.io.IOException
@@ -24,9 +26,14 @@ object LockWatch {
 
     private var listening = false
 
-    private val dark = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = screenOff(context)
+    private val screen = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_ON) times.lit() else screenOff(context)
+        }
     }
+
+    /** How quick the page was lately, for the speed test's report. */
+    val times = LockTimes { SystemClock.elapsedRealtime() }
 
     private fun settings(context: Context): SharedPreferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -34,6 +41,7 @@ object LockWatch {
 
     fun turn(context: Context, on: Boolean) {
         settings(context).edit().putBoolean(ON, on).putInt(TRIES, 0).putBoolean(FAILED, false).apply()
+        if (on) LockLook.prepare(context, true) else LockLook.forget()
     }
 
     /** Whether the lock page shows what a notification says. Until you choose, the phone's own setting counts. */
@@ -55,9 +63,39 @@ object LockWatch {
 
     /** Listens for as long as Droplet runs. It may be called more than once. */
     fun start(context: Context) {
+        if (isOn(context)) LockLook.prepare(context)
         if (listening) return
         listening = true
-        context.applicationContext.registerReceiver(dark, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        val news = IntentFilter(Intent.ACTION_SCREEN_OFF)
+        news.addAction(Intent.ACTION_SCREEN_ON)
+        // Android tells one app after the other. This is the highest place that an app can ask for.
+        news.priority = IntentFilter.SYSTEM_HIGH_PRIORITY - 1
+        context.applicationContext.registerReceiver(screen, news)
+    }
+
+    private var awake: PowerManager.WakeLock? = null
+
+    /** Without this the phone falls asleep right after the screen, and the page is only half made when you come back. */
+    private fun stayAwake(context: Context) {
+        try {
+            val lock = awake ?: context.getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "droplet:lockpage").also {
+                    it.setReferenceCounted(false)
+                    awake = it
+                }
+            lock.acquire(3000)
+        } catch (e: RuntimeException) {
+            // Then it takes a little longer.
+        }
+    }
+
+    /** The page is ready, so the phone may sleep. */
+    fun rest() {
+        try {
+            awake?.release()
+        } catch (e: RuntimeException) {
+            // Its time was up a moment ago.
+        }
     }
 
     private fun screenOff(context: Context) {
@@ -69,6 +107,8 @@ object LockWatch {
             settings(context).edit().putBoolean(ON, false).putInt(TRIES, 0).putBoolean(FAILED, true).apply()
             return
         }
+        stayAwake(context)
+        times.dark()
         try {
             context.startActivity(intent(context))
         } catch (e: RuntimeException) {
@@ -80,6 +120,13 @@ object LockWatch {
         Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION or Intent.FLAG_ACTIVITY_NO_USER_ACTION or
             Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
     )
+
+    private const val LOOK = "look"
+
+    /** For looking at the page while the phone is open. */
+    fun preview(context: Context): Intent = intent(context).putExtra(LOOK, true)
+
+    fun isPreview(intent: Intent?) = intent?.getBooleanExtra(LOOK, false) == true
 
     /** Written to disk at once, because the next moment may be the last one. */
     fun begins(context: Context) {
@@ -107,6 +154,7 @@ object LockWatch {
         val fresh = File(context.filesDir, "lock.new")
         fresh.outputStream().use { wallpaper.compress(Bitmap.CompressFormat.JPEG, 95, it) }
         if (!fresh.renameTo(picture(context))) throw IOException("The phone could not save the picture")
+        if (isOn(context)) LockLook.prepare(context, true)
     }
 
     fun hasPicture(context: Context) = picture(context).exists()

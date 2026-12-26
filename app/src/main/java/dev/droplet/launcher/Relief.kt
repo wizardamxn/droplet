@@ -16,6 +16,9 @@ import kotlin.math.sqrt
  */
 class Relief private constructor(val picture: Bitmap, val width: Float, val height: Float, val scale: Float) {
 
+    /** One letter on its own, with room around it. */
+    class Letter(val w: Int, val h: Int, val pixels: IntArray, val wide: Float)
+
     companion object {
         /** As in pane.agsl. */
         private const val INSIDE = 10f
@@ -28,24 +31,53 @@ class Relief private constructor(val picture: Bitmap, val width: Float, val heig
         private const val SCALE = 2f
         private const val FAR = 1e12f
 
-        /** [size] is that of the letters. [above] is how far they reach over their line. */
-        fun of(text: String, face: Typeface, size: Float, wide: Float, above: Float): Relief {
-            val width = wide + ROOM * 2f
-            val height = above + ROOM * 2f
-            val w = (width * SCALE).toInt().coerceAtLeast(1)
-            val h = (height * SCALE).toInt().coerceAtLeast(1)
+        /** Works out one letter. That takes a moment, so keep it. [wide] is its room in a line, [above] how far it reaches over it. */
+        fun letter(letter: String, face: Typeface, size: Float, wide: Float, above: Float): Letter {
+            val w = ((wide + ROOM * 2f) * SCALE).toInt().coerceAtLeast(1)
+            val h = ((above + ROOM * 2f) * SCALE).toInt().coerceAtLeast(1)
             val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val ink = Paint(Paint.ANTI_ALIAS_FLAG)
             ink.typeface = face
             ink.textSize = size * SCALE
             ink.color = Color.WHITE
-            Canvas(b).drawText(text, ROOM * SCALE, (ROOM + above) * SCALE, ink)
+            Canvas(b).drawText(letter, ROOM * SCALE, (ROOM + above) * SCALE, ink)
             val pixels = IntArray(w * h)
             b.getPixels(pixels, 0, w, 0, 0, w, h)
+            b.recycle()
             measure(pixels, w, h, SCALE)
-            b.setPixels(pixels, 0, w, 0, 0, w, h)
-            return Relief(b, width, height, SCALE)
+            return Letter(w, h, pixels, wide)
         }
+
+        /** Puts letters next to each other. Every point is as far from the writing as from the nearest letter, so this is quick. */
+        fun of(letters: List<Letter>): Relief {
+            val w = ((letters.sumOf { it.wide.toDouble() }.toFloat() + ROOM * 2f) * SCALE).toInt() + 1
+            val h = letters.maxOf { it.h }
+            val pixels = IntArray(w * h) { NOTHING }
+            var x = 0f
+            for (letter in letters) {
+                val left = (x * SCALE + 0.5f).toInt()
+                for (row in 0 until letter.h) {
+                    var from = row * letter.w
+                    var to = row * w + left
+                    for (i in 0 until minOf(letter.w, w - left)) {
+                        val a = letter.pixels[from++]
+                        val b = pixels[to]
+                        val near = if (away(a) < away(b)) a else b
+                        pixels[to++] = (255 shl 24) or (near and 0xFFFF00) or minOf(a and 255, b and 255)
+                    }
+                }
+                x += letter.wide
+            }
+            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            b.setPixels(pixels, 0, w, 0, 0, w, h)
+            return Relief(b, w / SCALE, h / SCALE, SCALE)
+        }
+
+        /** Far outside every letter. */
+        private const val NOTHING = (255 shl 24) or 0x00FFFF
+
+        /** Grows with the distance from the letters, and is negative inside them. */
+        private fun away(pixel: Int) = (pixel shr 8 and 255) * 2 - (pixel shr 16 and 255)
 
         /** Replaces how covered each point is, in the top 8 bits, by its distances. */
         fun measure(pixels: IntArray, w: Int, h: Int, scale: Float) {

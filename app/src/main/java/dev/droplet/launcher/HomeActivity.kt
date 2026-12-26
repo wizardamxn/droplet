@@ -692,6 +692,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
                     showBackdrop()
                     ui.removeCallbacks(warmUp)
                     ui.postDelayed(warmUp, 900)
+                    if (LockWatch.isOn(this)) ui.postDelayed({ LockLook.prepare(this, true) }, 1500)
                     notesChanged()
                     drawBehindBars(ready.stage.theme.darkStatusIcons)
                     if (starting) {
@@ -2272,7 +2273,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
                 LockWatch.showTexts(this, !texts)
                 lockPage(false)
             })
-            own.add(Row("Look at it now", "Swipe up to come back", "play") { startSafely(LockWatch.intent(this)) })
+            own.add(Row("Look at it now", "Swipe up to come back", "play") { startSafely(LockWatch.preview(this)) })
             own.add(Row("It does not appear?", "Your phone may have two more switches for it", "info") { explainLock() })
         }
         val picture = listOf(
@@ -2402,6 +2403,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
                 renderer.quality = q
                 settings.edit().putInt("quality", q).apply()
                 setPageGlass()
+                if (LockWatch.isOn(this)) LockLook.prepare(this, true)
                 wake()
                 glassPage(false)
             }
@@ -2625,7 +2627,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     private fun about() = String.format(
         Locale.US, "%s\n%d x %d at %.0f Hz, $VERSION\nPages: %s", gpu, surface.width, surface.height, renderer.refreshHz,
         if (Where.glass != null) "live glass" else if (renderer.quality == 0) "flat, as set" else "flat. $pageProblem"
-    )
+    ) + LockWatch.times.report().let { if (it.isEmpty()) "" else "\n$it" }
 
     /** Why the pages have no live glass, for the speed test's report. */
     private var pageProblem = "It needs Android 13"
@@ -2689,7 +2691,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     }
 
     companion object {
-        private const val VERSION = "Droplet 0.10"
+        private const val VERSION = "Droplet 0.10.1"
         private const val COLUMNS = 4
 
         /** Tells the answer with a picture from the answers for widgets. */

@@ -77,8 +77,8 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
     fun faceOf(weight: Int): Typeface = faces.getOrPut(weight) { face(weight) }
 
     /**
-     * Large glass writing, centred on [cx] with its line at [y]. Without live glass it is plain. Making the glass for
-     * new words takes a moment, so this is for a few that rarely change, like a clock.
+     * Large glass writing, centred on [cx] with its line at [y]. Without live glass it is plain. A letter that was not
+     * there before takes a moment, so this is for a few that come again and again, like those of a clock.
      */
     fun writing(c: Canvas, text: String, cx: Float, y: Float, size: Float, weight: Int) {
         val glass = live(c)
@@ -87,7 +87,7 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
             return
         }
         val key = "$text $size $weight"
-        val made = relief?.takeIf { reliefOf == key } ?: Relief.of(text, faceOf(weight), size, width(text, size, weight), size * 0.80f).also {
+        val made = relief?.takeIf { reliefOf == key } ?: Relief.of(text.map { letter(it, size, weight) }).also {
             relief = it
             reliefOf = key
         }
@@ -97,6 +97,16 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
 
     private var relief: Relief? = null
     private var reliefOf = ""
+    private val letters = HashMap<String, Relief.Letter>()
+
+    private fun letter(c: Char, size: Float, weight: Int) = letters.getOrPut("$c $size $weight") {
+        Relief.letter(c.toString(), faceOf(weight), size, width(c.toString(), size, weight), size * 0.80f)
+    }
+
+    /** Works out letters for [writing] ahead of time. Slow, and not while anything else uses this. */
+    fun prepare(text: String, size: Float, weight: Int) {
+        for (c in text) letter(c, size, weight)
+    }
 
 
     private fun shorten(text: String, room: Float): String {

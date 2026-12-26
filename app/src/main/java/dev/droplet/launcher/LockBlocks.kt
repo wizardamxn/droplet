@@ -23,11 +23,7 @@ class ClockBlock(private val art: GlassArt) : Block() {
     }
 
     override fun height(width: Float): Float {
-        if (size == 0f && time.isNotEmpty()) {
-            // Digits are not all as wide as each other, so measure the widest and keep that size all day.
-            val widest = art.width(time.map { if (it.isDigit()) '0' else it }.joinToString(""), 100f, WEIGHT)
-            size = minOf(100f * (width - 24f) / widest, 128f)
-        }
+        if (size == 0f && time.isNotEmpty()) size = fitting(art, time, width)
         return TOP + size * 0.80f + 44f
     }
 
@@ -37,9 +33,20 @@ class ClockBlock(private val art: GlassArt) : Block() {
         if (note.isNotEmpty()) art.text(c, note, width / 2f, TOP + size * 0.80f + 32f, 14f, 500, width, CENTER, shadow = true)
     }
 
-    private companion object {
-        const val WEIGHT = 700
-        const val TOP = 50f
+    companion object {
+        private const val WEIGHT = 700
+        private const val TOP = 50f
+
+        /** Digits are not all as wide as each other, so this takes the widest, and the size stays the same. */
+        private fun fitting(art: GlassArt, time: String, width: Float): Float {
+            val widest = art.width(time.map { if (it.isDigit()) '0' else it }.joinToString(""), 100f, WEIGHT)
+            return minOf(100f * (width - 24f) / widest, 128f)
+        }
+
+        /** Works out all digits ahead of time, for short and for long times. Slow. [width] is that of the block. */
+        fun prepare(art: GlassArt, width: Float) {
+            for (time in listOf("0:00", "00:00")) art.prepare("0123456789:", fitting(art, time, width), WEIGHT)
+        }
     }
 }
 

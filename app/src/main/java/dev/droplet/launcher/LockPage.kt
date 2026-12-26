@@ -23,8 +23,8 @@ class LockPage(context: Context, private val unlock: () -> Unit) : FrameLayout(c
 
     private val unit = resources.displayMetrics.density
     private val column = LinearLayout(context)
-    private val list = PageView(context, 20f, 12f)
-    private val foot = PageView(context, 20f, 0f)
+    private val list = PageView(context, SIDE, 12f)
+    private val foot = PageView(context, SIDE, 0f)
     private val ground = Ground()
     private val picture = Paint(Paint.FILTER_BITMAP_FLAG)
     private val shade = Paint()
@@ -83,6 +83,8 @@ class LockPage(context: Context, private val unlock: () -> Unit) : FrameLayout(c
 
     override fun onDraw(canvas: Canvas) {
         val wall = wall ?: return
+        // The picture lives on the graphics chip, so nothing else can draw it.
+        if (!canvas.isHardwareAccelerated && wall.config == Bitmap.Config.HARDWARE) return
         whole.set(0f, 0f, width.toFloat(), height.toFloat())
         canvas.drawBitmap(wall, null, whole, picture)
         // It gets darker as the column leaves, like the question for your PIN that follows.
@@ -96,9 +98,13 @@ class LockPage(context: Context, private val unlock: () -> Unit) : FrameLayout(c
     /** Called once, when the page has been on screen for a moment and nothing went wrong. */
     var onSeen: (() -> Unit)? = null
 
+    /** Called for every picture. */
+    var onDrawn: () -> Unit = {}
+
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         if (wall == null) return
+        onDrawn()
         onSeen?.let { postDelayed({ it() }, 500) }
         onSeen = null
     }
@@ -212,8 +218,11 @@ class LockPage(context: Context, private val unlock: () -> Unit) : FrameLayout(c
         return true
     }
 
-    private companion object {
+    companion object {
+        /** The room on both sides. */
+        const val SIDE = 20f
+
         /** The row with the torch and the camera. */
-        const val FOOT = 96f
+        private const val FOOT = 96f
     }
 }
