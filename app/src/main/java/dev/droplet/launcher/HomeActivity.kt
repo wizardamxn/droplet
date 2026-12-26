@@ -2628,7 +2628,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     private fun about() = String.format(
         Locale.US, "%s\n%d x %d at %.0f Hz, $VERSION\nPages: %s", gpu, surface.width, surface.height, renderer.refreshHz,
         if (Where.glass != null) "live glass" else if (renderer.quality == 0) "flat, as set" else "flat. $pageProblem"
-    ) + "\nNetwork: ${signal.report()}" + LockWatch.times.report().let { if (it.isEmpty()) "" else "\n$it" }
+    ) + "\nList: ${renderer.rowReport()}\nNetwork: ${signal.report()}" + LockWatch.times.report().let { if (it.isEmpty()) "" else "\n$it" }
 
     /** Why the pages have no live glass, for the speed test's report. */
     private var pageProblem = "It needs Android 13"
@@ -2692,7 +2692,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     }
 
     companion object {
-        private const val VERSION = "Droplet 0.10.2"
+        private const val VERSION = "Droplet 0.10.3"
         private const val COLUMNS = 4
 
         /** Tells the answer with a picture from the answers for widgets. */

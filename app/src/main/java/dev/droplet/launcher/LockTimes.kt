@@ -8,6 +8,8 @@ class LockTimes(private val clock: () -> Long) {
     private var darkAt = 0L
     private var madeAt = 0L
     private var litAt = 0L
+    private var openedAt = 0L
+    private var calls = 0
 
     /** The page was asked for and has not been seen yet. */
     @Volatile var waiting = false
@@ -19,7 +21,24 @@ class LockTimes(private val clock: () -> Long) {
         darkAt = clock()
         madeAt = 0L
         litAt = 0L
+        openedAt = 0L
+        calls = 0
         waiting = true
+    }
+
+    /** Android was asked to bring the page to the front. */
+    @Synchronized fun called() {
+        calls++
+    }
+
+    /** Android has begun to show the page. That can also happen before it says that the screen is on. */
+    @Synchronized fun opened() {
+        if (waiting && openedAt == 0L) openedAt = clock()
+    }
+
+    /** The page went away, or is only looked at, so there is nothing to measure. */
+    @Synchronized fun stop() {
+        waiting = false
     }
 
     /** The page has everything on it, even if nobody can see it yet. */
@@ -35,10 +54,10 @@ class LockTimes(private val clock: () -> Long) {
     @Synchronized fun seen() {
         if (!waiting || litAt == 0L || madeAt == 0L) return
         waiting = false
-        rounds.add("${madeAt - darkAt}/${maxOf(clock() - litAt, 0L)}")
+        rounds.add("${madeAt - darkAt}/${maxOf(openedAt - litAt, 0L)}/${maxOf(clock() - litAt, 0L)}" + if (calls > 1) " after $calls" else "")
         if (rounds.size > 5) rounds.removeAt(0)
     }
 
-    /** For each of the last times: how long it took to make after the screen went dark, and to be seen after it went on. */
-    @Synchronized fun report(): String = if (rounds.isEmpty()) "" else "Lock page, made/seen in ms: " + rounds.joinToString(", ")
+    /** For each of the last times: when it was made after the screen went dark, and opened and seen after it went on. */
+    @Synchronized fun report(): String = if (rounds.isEmpty()) "" else "Lock page, made/opened/seen in ms: " + rounds.joinToString(", ")
 }

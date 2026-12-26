@@ -1,5 +1,6 @@
 package dev.droplet.launcher
 
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -8,6 +9,8 @@ import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
@@ -28,7 +31,9 @@ object LockWatch {
 
     private val screen = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_SCREEN_ON) times.lit() else screenOff(context)
+            if (intent.action != Intent.ACTION_SCREEN_ON) return screenOff(context)
+            times.lit()
+            call(context, 0)
         }
     }
 
@@ -72,6 +77,33 @@ object LockWatch {
         news.priority = IntentFilter.SYSTEM_HIGH_PRIORITY - 1
         context.applicationContext.registerReceiver(screen, news)
     }
+
+    /**
+     * The page is ready, but some phones show it only seconds after the screen went on. Asking for it again brings it to
+     * the front at once. [turn] counts how often that was done.
+     */
+    private fun call(context: Context, turn: Int) {
+        if (!isOn(context)) return
+        val page = LockActivity.current ?: return
+        page.check()
+        if (page.isFinishing || page.isSeen || turn == CALLS.size) return
+        if (context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+            times.called()
+            try {
+                context.startActivity(intent(context).putExtra(CALL, true))
+            } catch (e: RuntimeException) {
+                return
+            }
+        }
+        Handler(Looper.getMainLooper()).postDelayed({ call(context, turn + 1) }, CALLS[turn])
+    }
+
+    /** Milliseconds until it is asked again. */
+    private val CALLS = longArrayOf(200, 400, 800)
+    private const val CALL = "call"
+
+    /** The page is there already and only has to come to the front. */
+    fun isCall(intent: Intent?) = intent?.getBooleanExtra(CALL, false) == true
 
     private var awake: PowerManager.WakeLock? = null
 

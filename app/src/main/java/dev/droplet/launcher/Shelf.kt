@@ -44,7 +44,7 @@ class Shelf(val theme: Theme, val icons: List<ShelfIcon>, val words: ShelfWords)
     }, home)
 }
 
-/** Writes the names and badges of a row, the way the home pages have them. Used on the drawing thread only. */
+/** Writes the names and badges of a row, the way the home pages have them. Used by one thread in the background only. */
 class ShelfWords(private val art: GlassArt, face: Typeface, private val density: Float) {
     private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = art.textColor
@@ -54,8 +54,9 @@ class ShelfWords(private val art: GlassArt, face: Typeface, private val density:
         setShadowLayer(5f * density, 0f, density, art.theme.shadowColor)
     }
 
-    fun write(onto: Bitmap, row: List<ShelfIcon>, scene: Scene) {
+    fun write(onto: Bitmap, row: List<ShelfIcon>, scene: Scene, top: Int) {
         val canvas = Canvas(onto)
+        canvas.translate(0f, -top.toFloat())
         val room = scene.width / 4.2f * density
         for (d in scene.droplets) {
             canvas.drawText(shorten(d.icon.label, room), d.homeX * density, (d.homeY + d.radius + 18f) * density, label)
@@ -73,6 +74,53 @@ class ShelfWords(private val art: GlassArt, face: Typeface, private val density:
         if (label.measureText(text) <= room) return text
         val fits = label.breakText(text, true, room - label.measureText("…"), null)
         return text.take(fits).trimEnd() + "…"
+    }
+}
+
+/**
+ * Everything about one row that the processor draws: its [icons], each in several sizes, and its [words], which begin
+ * [top] pixels below the start of the row.
+ */
+class RowPictures private constructor(
+    val scene: Scene, val icons: List<List<Bitmap>>, val words: Bitmap, val top: Int, val badged: Boolean
+) {
+    fun recycle() {
+        for (sizes in icons) for (b in sizes) b.recycle()
+        words.recycle()
+    }
+
+    companion object {
+        /** The full size, and three that are each half as large as the one before. */
+        const val SIZES = 4
+
+        /**
+         * Draws a row. [cell] is where its icons go on the sheet, [wide] and [high] are its size in dp. With [whole],
+         * the words cover the row from its top on, because something written there has to go.
+         */
+        fun draw(shelf: Shelf, number: Int, cell: Int, wide: Float, high: Float, density: Float, whole: Boolean): RowPictures {
+            val scene = shelf.scene(number, cell)
+            scene.resize(wide, high)
+            val row = shelf.row(number)
+            val icons = row.map { icon ->
+                val picture = try {
+                    icon.picture()
+                } catch (e: RuntimeException) {
+                    // The app was removed a moment ago.
+                    null
+                }
+                val sizes = arrayListOf(IconSheet.cell(picture))
+                // The smaller ones are for the soft shadows.
+                while (sizes.size < SIZES) sizes.add(IconSheet.CELL.shr(sizes.size).let { Bitmap.createScaledBitmap(sizes.last(), it, it, true) })
+                sizes
+            }
+            val badged = row.any { it.badge > 0 }
+            val first = scene.droplets.first()
+            // Names have a shadow of 5 dp, and only badges are higher up than the lower edge of a droplet.
+            val top = if (badged || whole) 0 else ((first.homeY + first.radius - 2f) * density).toInt()
+            val words = Bitmap.createBitmap((wide * density).roundToInt(), (high * density).roundToInt() - top, Bitmap.Config.ARGB_8888)
+            shelf.words.write(words, row, scene, top)
+            return RowPictures(scene, icons, words, top, badged)
+        }
     }
 }
 

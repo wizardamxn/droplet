@@ -71,7 +71,7 @@ class LockActivity : Activity() {
         behindBars()
         page = LockPage(this) { unlock() }
         page.onSeen = { LockWatch.works(this) }
-        page.onDrawn = { if (LockWatch.times.waiting && isLit()) LockWatch.times.seen() }
+        page.onDrawn = { if (LockWatch.times.waiting && !state.trying && isLit()) LockWatch.times.seen() }
         setContentView(page)
         page.setOnApplyWindowInsetsListener { _, insets ->
             fit(insets)
@@ -84,6 +84,7 @@ class LockActivity : Activity() {
             page.relight()
         }
         made = true
+        current = this
         // All of this goes on while the screen is dark, so the page shows the latest from the first moment on.
         registerReceiver(news, IntentFilter().apply {
             addAction(Intent.ACTION_USER_PRESENT)
@@ -131,6 +132,7 @@ class LockActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (LockWatch.isCall(intent)) return
         setIntent(intent)
         state.trying = LockWatch.isPreview(intent)
         if (!made || state.trying) return
@@ -150,6 +152,7 @@ class LockActivity : Activity() {
         super.onStart()
         if (!made) return
         visible = true
+        LockWatch.times.opened()
         useGlass()
         page.settle(quickly = true)
         // Only the time, because everything else is up to date, and the first picture should not have to wait.
@@ -203,6 +206,7 @@ class LockActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (current === this) current = null
         if (made) {
             unregisterReceiver(news)
             NoteService.stopWatching(this)
@@ -221,8 +225,11 @@ class LockActivity : Activity() {
         return state.ask(isLit(), guard.isKeyguardSecure, guard.isKeyguardLocked, guard.isDeviceLocked)
     }
 
-    private fun check() {
-        if (isFinishing) return
+    /** It is on screen, as far as Android tells. */
+    val isSeen: Boolean get() = visible && resumed
+
+    fun check() {
+        if (isFinishing || !made) return
         when (answer()) {
             LockState.Answer.STAY -> {}
             LockState.Answer.LEAVE -> goOn()
@@ -408,6 +415,7 @@ class LockActivity : Activity() {
     private fun leave() {
         if (isFinishing) return
         LockWatch.works(this)
+        LockWatch.times.stop()
         finish()
         @Suppress("DEPRECATION")
         overridePendingTransition(0, if (isLit()) android.R.anim.fade_out else 0)
@@ -429,5 +437,11 @@ class LockActivity : Activity() {
         @Suppress("DEPRECATION")
         val top = maxOf(insets.systemWindowInsetTop, insets.displayCutout?.safeInsetTop ?: 0)
         page.setPadding(0, top, 0, (8 * resources.displayMetrics.density).toInt())
+    }
+
+    companion object {
+        /** The page, from the moment it is made until it is gone. */
+        var current: LockActivity? = null
+            private set
     }
 }
