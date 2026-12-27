@@ -90,6 +90,25 @@ class IconSheet {
         /** One picture with the room around it that a place on the sheet has. */
         fun cell(picture: Any?): Bitmap = alone(picture, CELL, ROOM)
 
+        /** The icons of one row side by side, each in a place like the ones on the sheet. It has room for [columns] of them. */
+        fun strip(pictures: List<Any?>, columns: Int): Bitmap {
+            val b = Bitmap.createBitmap(stripWide(columns), stripHigh(columns), Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(b)
+            val sheet = IconSheet()
+            for ((i, picture) in pictures.withIndex()) {
+                if (picture == null) continue
+                canvas.save()
+                canvas.translate((i % SIDE) * CELL + ROOM, (i / SIDE) * CELL + ROOM)
+                sheet.one(canvas, picture)
+                canvas.restore()
+            }
+            return b
+        }
+
+        /** The size of a [strip] in pixels. A theme with more than 8 columns gets a second line. */
+        fun stripWide(columns: Int): Int = minOf(columns, SIDE) * CELL
+        fun stripHigh(columns: Int): Int = (columns + SIDE - 1) / SIDE * CELL
+
         private fun alone(picture: Any?, size: Int, room: Float): Bitmap {
             val b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(b)

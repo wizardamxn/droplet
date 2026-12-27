@@ -114,4 +114,4 @@ Everything is in `app/src/main`.
 | `SafeWidget.kt`, `Suspects.kt` | Keep a broken widget from stopping the home screen |
 | `Crashes.kt` | The error report, which stays on the phone until you copy it |
 | `Rhythm.kt` | Measures how often the screen really refreshes. No Android code |
-| `SpeedCheck.kt`, `SpeedTest.kt` | The speed test in the menu |
+| `SpeedCheck.kt`, `SpeedTest.kt`, `RowTimes.kt` | The speed test in the menu |

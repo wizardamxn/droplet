@@ -22,7 +22,7 @@ flat in vec4 vNearA;     // which droplets can touch this tile
 flat in vec4 vNearB;
 flat in float vCount;
 
-uniform sampler2D uGlyphs;            // 8 x 8 sheet of icons with room around each, colours multiplied by alpha
+uniform sampler2D uGlyphs;            // icons of 160 pixels with their room, up to 8 side by side, colours multiplied by alpha
 uniform vec2 uSize;                   // screen size in dp
 uniform float uPx;                    // pixels per dp
 uniform float uMerge;                 // how eagerly droplets join
@@ -148,11 +148,13 @@ void main() {
         // Every icon has some empty room around it, an eighth of its size, for its shadow.
         if (b.w >= 0.0 && cell.x > -0.125 && cell.x < 1.125 && cell.y > -0.125 && cell.y < 1.125) {
             vec2 at = vec2(mod(b.w, 8.0), floor(b.w / 8.0));
-            mark = textureLod(uGlyphs, (at + 0.1 + 0.8 * cell) * 0.125, 0.0);
+            // A home page has a sheet of 8 x 8, and a row of the list only has its own icons.
+            vec2 one = 160.0 / vec2(textureSize(uGlyphs, 0));
+            mark = textureLod(uGlyphs, (at + 0.1 + 0.8 * cell) * one, 0.0);
 #if QUALITY > 0
             // The icon floats in the glass, so it throws a soft shadow of its own.
             vec2 under = clamp(cell - vec2(0.0, 0.045), -0.09, 1.09);
-            shade = textureLod(uGlyphs, (at + 0.1 + 0.8 * under) * 0.125, 3.0).a;
+            shade = textureLod(uGlyphs, (at + 0.1 + 0.8 * under) * one, 3.0).a;
 #endif
         }
         ink = mix(ink, mark, h);

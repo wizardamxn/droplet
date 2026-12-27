@@ -2692,7 +2692,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     }
 
     companion object {
-        private const val VERSION = "Droplet 0.10.3"
+        private const val VERSION = "Droplet 0.10.4"
         private const val COLUMNS = 4
 
         /** Tells the answer with a picture from the answers for widgets. */

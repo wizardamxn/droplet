@@ -8,7 +8,9 @@ import android.graphics.RectF
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.opengl.GLUtils
+import android.os.Debug
 import android.os.Process
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -117,7 +119,7 @@ class GlassRenderer(
      * Room for one row of the list on the graphics chip. Each has pictures of its own, because a picture that the chip
      * is still drawing from cannot be changed without waiting for it.
      */
-    private class Place(val lens: Int, val over: Int, val front: Int, val frame: Int) {
+    private class Place(val lens: Int, val over: Int, val front: Int, val icons: Int, val frame: Int) {
         /** The last picture that shows this row. */
         var usedAt = -9L
 
@@ -129,7 +131,7 @@ class GlassRenderer(
      * The rows of the list that are on screen, and a few more. Row 0 comes first, and after the last place the next row
      * takes the first one again, so scrolling only ever paints the rows that come into view.
      */
-    private class Ring(val theme: Theme, val width: Int, val rowHeight: Int, val places: List<Place>, val sheets: IntArray) {
+    private class Ring(val theme: Theme, val width: Int, val rowHeight: Int, val columns: Int, val places: List<Place>) {
         val size = places.size
         private val rows = arrayOfNulls<RowDrawn>(size)
 
@@ -137,9 +139,6 @@ class GlassRenderer(
         @Synchronized operator fun get(number: Int): RowDrawn? = rows[number % size]?.takeIf { it.number == number }
         @Synchronized fun put(row: RowDrawn) { rows[row.number % size] = row }
         @Synchronized fun clear(place: Int) { rows[place] = null }
-
-        /** Neighbours use different icon sheets, so one can be filled while the chip still draws from the other. */
-        fun sheet(number: Int) = sheets[number % size % sheets.size]
 
         /** The row that is on its way to the graphics chip, or null. */
         var making: Making? = null
@@ -934,15 +933,14 @@ class GlassRenderer(
     /** Makes room for the rows of this list, or keeps the room there is. */
     private fun ringFor(shelf: Shelf): Ring {
         val high = ShelfBlock.rowPixels(shelf, heightPx)
-        val size = minOf(heightPx / high + 4, IconSheet.SIDE * IconSheet.SIDE / shelf.columns)
+        val size = heightPx / high + 4
         ring?.let {
-            if (it.theme === shelf.theme && it.width == widthPx && it.rowHeight == high && it.size == size) return it
+            if (it.theme === shelf.theme && it.width == widthPx && it.rowHeight == high && it.columns == shelf.columns && it.size == size) return it
             ring = null
             for (p in it.places) {
                 GLES30.glDeleteFramebuffers(1, intArrayOf(p.frame), 0)
-                GLES30.glDeleteTextures(3, intArrayOf(p.lens, p.over, p.front), 0)
+                GLES30.glDeleteTextures(4, intArrayOf(p.lens, p.over, p.front, p.icons), 0)
             }
-            GLES30.glDeleteTextures(it.sheets.size, it.sheets, 0)
         }
         val nothing = Bitmap.createBitmap(widthPx, high, Bitmap.Config.ARGB_8888)
         val places = List(size) {
@@ -950,19 +948,23 @@ class GlassRenderer(
             val over = plainPicture(GLES30.GL_RGBA8, high)
             val front = plainPicture(GLES30.GL_RGBA8, high)
             GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, nothing)
-            Place(lens, over, front, frameFor(lens, over))
+            Place(lens, over, front, stripPicture(shelf.columns), frameFor(lens, over))
         }
         nothing.recycle()
-        val sheets = IntArray(2)
-        GLES30.glGenTextures(sheets.size, sheets, 0)
-        val side = IconSheet.CELL * IconSheet.SIDE
-        for (sheet in sheets) {
-            bind(0, sheet)
-            smooth()
-            // The glass reads icons in full size, and their shadows from the third smaller copy.
-            GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, RowPictures.SIZES, GLES30.GL_RGBA8, side, side)
-        }
-        return Ring(shelf.theme, widthPx, high, places, sheets).also { ring = it }
+        return Ring(shelf.theme, widthPx, high, shelf.columns, places).also { ring = it }
+    }
+
+    /** Room for the icons of one row. */
+    private fun stripPicture(columns: Int): Int {
+        val ids = IntArray(1)
+        GLES30.glGenTextures(1, ids, 0)
+        bind(0, ids[0])
+        smooth()
+        // The glass reads icons in full size, and their shadows from the third smaller copy.
+        GLES30.glTexStorage2D(
+            GLES30.GL_TEXTURE_2D, RowPictures.SIZES, GLES30.GL_RGBA8, IconSheet.stripWide(columns), IconSheet.stripHigh(columns)
+        )
+        return ids[0]
     }
 
     /** Has a row drawn in the background, unless that is happening already. */
@@ -974,9 +976,12 @@ class GlassRenderer(
         val high = ring.rowHeight / density
         val job = artist.submit(Callable {
             val began = System.nanoTime()
-            RowPictures.draw(shelf, number, place * shelf.columns, wide, high, density, badged).also {
-                rowNanos += System.nanoTime() - began
+            val worked = Debug.threadCpuTimeNanos()
+            RowPictures.draw(shelf, number, wide, high, density, badged).also {
+                val took = System.nanoTime() - began
+                rowNanos += took
                 rowCount++
+                if (timing) rowTimes.drew(took, Debug.threadCpuTimeNanos() - worked, Process.getThreadPriority(Process.myTid()), core())
             }
         })
         return Asked(look, shelf, job).also { ring.asked[number] = it }
@@ -985,20 +990,28 @@ class GlassRenderer(
     /** Paints a row that is seen already, however long that takes. */
     private fun fillRow(show: Loaded, ring: Ring, shelf: Shelf, number: Int, look: String, q: Int): RowDrawn {
         hurried++
+        val began = System.nanoTime()
+        waited = 0L
         val making = ring.making?.takeIf { it.number == number && it.look == look } ?: run {
             // Nothing else matters now, so everything that has not begun has to wait.
             val others = ring.asked.filterKeys { it != number }
             for ((other, job) in others) if (job.result.cancel(false)) ring.asked.remove(other)
             startRow(ring, number, ask(ring, shelf, number, look))
         }
-        while (true) makeRow(show, ring, making, q)?.let { return it }
+        while (true) makeRow(show, ring, making, q)?.let {
+            rowTimes.filled(waited, System.nanoTime() - began)
+            return it
+        }
     }
 
     /** Takes a finished row. What was in its place before is out of sight, and is gone from now on. */
     private fun startRow(ring: Ring, number: Int, from: Asked): Making {
         ring.asked.remove(number)
         ring.clear(number % ring.size)
-        return Making(number, from.look, from.shelf, from.result.get()).also { ring.making = it }
+        val began = System.nanoTime()
+        val pictures = from.result.get()
+        waited = System.nanoTime() - began
+        return Making(number, from.look, from.shelf, pictures).also { ring.making = it }
     }
 
     /** Does the next step of a row, and returns it once it is done. */
@@ -1006,16 +1019,12 @@ class GlassRenderer(
         val place = ring.places[m.number % ring.size]
         val scene = m.pictures.scene
         if (m.step++ == 0) {
-            bind(0, ring.sheet(m.number))
-            for ((i, sizes) in m.pictures.icons.withIndex()) {
-                val cell = m.number % ring.size * m.shelf.columns + i
-                for ((level, picture) in sizes.withIndex()) {
-                    val at = IconSheet.CELL shr level
-                    GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, level, cell % IconSheet.SIDE * at, cell / IconSheet.SIDE * at, picture)
-                }
-            }
+            val began = System.nanoTime()
+            bind(0, place.icons)
+            for ((level, picture) in m.pictures.icons.withIndex()) GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, level, 0, 0, picture)
             bind(0, place.front)
             GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, m.pictures.top, m.pictures.words)
+            if (timing) rowTimes.sent(System.nanoTime() - began)
             place.badged = m.pictures.badged
             m.pictures.recycle()
             synchronized(scene) {
@@ -1027,14 +1036,14 @@ class GlassRenderer(
         // The glass in two halves, so that neither picture has to wait for it.
         val half = widthPx / 2
         val left = m.step == 2
-        paintRow(show, place, ring.sheet(m.number), ring.rowHeight, scene, q, if (left) 0 else half, if (left) half else widthPx)
+        paintRow(show, place, ring.rowHeight, scene, q, if (left) 0 else half, if (left) half else widthPx)
         if (left) return null
         ring.making = null
         return RowDrawn(m.number, m.look, scene, m.shelf).also { ring.put(it) }
     }
 
     /** Paints what has changed in a row, between two places from left to right. */
-    private fun paintRow(show: Loaded, place: Place, sheet: Int, high: Int, scene: Scene, q: Int, from: Int = 0, to: Int = widthPx) {
+    private fun paintRow(show: Loaded, place: Place, high: Int, scene: Scene, q: Int, from: Int = 0, to: Int = widthPx) {
         val tiles: Int
         val plain: Int
         val box: IntArray
@@ -1049,7 +1058,9 @@ class GlassRenderer(
         val right = minOf(box[0] + box[2], to)
         box[0] = maxOf(box[0], from)
         box[2] = right - box[0]
-        if (box[2] > 0) paintTiles(show, place.frame, sheet, q, plain, tiles, box, 0, high)
+        if (box[2] > 0) {
+            paintTiles(show, place.frame, place.icons, q, plain, tiles, box, 0, high)
+        }
     }
 
     /** The row as this list has it, or null if it has to be painted first. */
@@ -1083,7 +1094,7 @@ class GlassRenderer(
             val row = readyRow(ring, shelf, number) ?: fillRow(show, ring, shelf, number, shelf.look(number), q)
             if (row.scene.active) {
                 synchronized(row.scene) { row.scene.advance(dt) }
-                paintRow(show, ring.places[number % ring.size], ring.sheet(number), ring.rowHeight, row.scene, q)
+                paintRow(show, ring.places[number % ring.size], ring.rowHeight, row.scene, q)
             }
             if (row.scene.active) moves = true
         }
@@ -1146,6 +1157,20 @@ class GlassRenderer(
     // How long the background thread needs for them. Only that thread counts.
     @Volatile private var rowNanos = 0L
     @Volatile private var rowCount = 0
+
+    /** The same in more detail, for one part of the speed test. */
+    val rowTimes = RowTimes()
+
+    /** How long the last row that was started kept the GL thread waiting. */
+    private var waited = 0L
+
+    /** The processor core this thread is on, or -1 if the phone does not tell. */
+    private fun core(): Int = try {
+        // The name can have spaces, so count from the bracket behind it.
+        File("/proc/thread-self/stat").readText().substringAfterLast(')').trim().split(' ')[36].toInt()
+    } catch (e: Exception) {
+        -1
+    }
 
     /** How the list keeps up, for the speed test's report. */
     fun rowReport() = "$rowCount rows, ${rowNanos / 1_000_000 / rowCount.coerceAtLeast(1)} ms each, $hurried late"

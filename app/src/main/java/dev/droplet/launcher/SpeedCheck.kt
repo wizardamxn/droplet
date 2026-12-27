@@ -24,7 +24,8 @@ class SpeedCheck(
     val running: Boolean get() = tested != null
 
     fun frame(now: Long, cpu: Long, redrawn: Float) {
-        log?.frame(now, cpu, redrawn)
+        val late = renderer.rowTimes.lateInPicture()
+        log?.frame(now, cpu, redrawn, late)
     }
 
     fun gpu(nanos: Long) {
@@ -67,10 +68,12 @@ class SpeedCheck(
         // Let the phone settle for a second before counting.
         ui.postDelayed({
             if (!running) return@postDelayed
+            renderer.rowTimes.reset()
             log = current
             ui.postDelayed({
                 log = null
                 current.refreshHz = renderer.refreshHz
+                if (current.droplets == TestRun.LIST) current.rows = renderer.rowTimes.report()
                 if (running) run(runs, at + 1, about)
             }, 5000)
         }, 1000)
@@ -104,6 +107,11 @@ class SpeedCheck(
             )
         }
         b.append("${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}\n$about")
+        // The window cuts off long texts, so the details come last. They are in the copied results.
+        for (r in runs) {
+            b.append("\n\n${r.name}\n${r.detail()}")
+            if (r.rows.isNotEmpty()) b.append("\n${r.rows}")
+        }
         show(b.toString())
     }
 }

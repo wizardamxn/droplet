@@ -34,13 +34,13 @@ class Shelf(val theme: Theme, val icons: List<ShelfIcon>, val words: ShelfWords)
     /** Tells whether a row would look any different from another version of it. */
     fun look(number: Int): String = row(number).joinToString("\n") { it.look }
 
-    /** The droplets of a row. Their pictures are on the icon sheet from [cell] on. */
-    fun scene(number: Int, cell: Int): Scene = Scene(theme, row(number).mapIndexed { i, icon ->
+    /** The droplets of a row. Each row has a picture of its own with its icons, in this order. */
+    fun scene(number: Int): Scene = Scene(theme, row(number).mapIndexed { i, icon ->
         val slot = Slot(
             app = icon.key, icon = null, label = null, rgb = icon.rgb,
             x = grid.x + grid.cell * (i + 0.5f), y = middle, showLabel = true, column = i, row = number
         )
-        HomeIcon(slot, icon.label, cell + i, icon.rgb, key = icon.key)
+        HomeIcon(slot, icon.label, i, icon.rgb, key = icon.key)
     }, home)
 }
 
@@ -78,14 +78,14 @@ class ShelfWords(private val art: GlassArt, face: Typeface, private val density:
 }
 
 /**
- * Everything about one row that the processor draws: its [icons], each in several sizes, and its [words], which begin
+ * Everything about one row that the processor draws: its [icons] side by side, in several sizes, and its [words], which begin
  * [top] pixels below the start of the row.
  */
 class RowPictures private constructor(
-    val scene: Scene, val icons: List<List<Bitmap>>, val words: Bitmap, val top: Int, val badged: Boolean
+    val scene: Scene, val icons: List<Bitmap>, val words: Bitmap, val top: Int, val badged: Boolean
 ) {
     fun recycle() {
-        for (sizes in icons) for (b in sizes) b.recycle()
+        for (b in icons) b.recycle()
         words.recycle()
     }
 
@@ -94,25 +94,24 @@ class RowPictures private constructor(
         const val SIZES = 4
 
         /**
-         * Draws a row. [cell] is where its icons go on the sheet, [wide] and [high] are its size in dp. With [whole],
-         * the words cover the row from its top on, because something written there has to go.
+         * Draws a row. [wide] and [high] are its size in dp. With [whole], the words cover the row from its top on,
+         * because something written there has to go.
          */
-        fun draw(shelf: Shelf, number: Int, cell: Int, wide: Float, high: Float, density: Float, whole: Boolean): RowPictures {
-            val scene = shelf.scene(number, cell)
+        fun draw(shelf: Shelf, number: Int, wide: Float, high: Float, density: Float, whole: Boolean): RowPictures {
+            val scene = shelf.scene(number)
             scene.resize(wide, high)
             val row = shelf.row(number)
-            val icons = row.map { icon ->
-                val picture = try {
+            val pictures = row.map { icon ->
+                try {
                     icon.picture()
                 } catch (e: RuntimeException) {
                     // The app was removed a moment ago.
                     null
                 }
-                val sizes = arrayListOf(IconSheet.cell(picture))
-                // The smaller ones are for the soft shadows.
-                while (sizes.size < SIZES) sizes.add(IconSheet.CELL.shr(sizes.size).let { Bitmap.createScaledBitmap(sizes.last(), it, it, true) })
-                sizes
             }
+            val icons = arrayListOf(IconSheet.strip(pictures, shelf.columns))
+            // The smaller ones are for the soft shadows.
+            while (icons.size < SIZES) icons.add(icons.last().let { Bitmap.createScaledBitmap(it, it.width / 2, it.height / 2, true) })
             val badged = row.any { it.badge > 0 }
             val first = scene.droplets.first()
             // Names have a shadow of 5 dp, and only badges are higher up than the lower edge of a droplet.
