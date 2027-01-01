@@ -1,0 +1,26 @@
+{
+  "name": "Dots",
+  "glass": {
+    "merge": 12,
+    "bend": 0,
+    "blur": 0,
+    "rainbow": 0,
+    "tint": 1,
+    "edge": 12
+  },
+  "droplet": {
+    "radius": 31
+  },
+  "text": {
+    "color": "#F4F4F1",
+    "shadow": "#FF000000"
+  },
+  "panel": "#D9060606",
+  "grey": true,
+  "badge": "#FF3A20",
+  "font": "sora.ttf",
+  "colors": {
+    "white": "#F4F4F1",
+    "red": "#FF3A20"
+  }
+}

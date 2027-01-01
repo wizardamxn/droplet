@@ -3,6 +3,8 @@ package dev.droplet.launcher
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
@@ -32,6 +34,9 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
         strokeJoin = Paint.Join.ROUND
     }
     private val picture = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val icons = Paint(picture).apply {
+        if (theme.grey) colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
+    }
     private val shape = Path()
     private val box = RectF()
     private val capsule = FloatArray(8)
@@ -165,9 +170,10 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
         c.restore()
     }
 
+    /** Draws the icon of an app. */
     fun picture(c: Canvas, b: Bitmap, cx: Float, cy: Float, size: Float) {
         box.set(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f)
-        c.drawBitmap(b, null, box, picture)
+        c.drawBitmap(b, null, box, icons)
     }
 
     /** Draws a picture cut to a droplet's outline. */
@@ -336,7 +342,7 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
             val level = left + (right - left) * value.coerceIn(0f, 1f)
             it.tube(c, left, top, right, bottom, level, lean, on ?: Color.WHITE, if (on != null) 0.86f else 0.88f)
             val middle = left + r + 2f
-            glyph(c, glyph, middle, (top + bottom) / 2f, 24f, if (on == null && level > middle + 6f) inkColor else textColor)
+            marks(c, glyph, middle, (top + bottom) / 2f, 24f, left, top, level, bottom, on)
             return
         }
         box.set(left, top, right, bottom)
@@ -357,7 +363,7 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
         stroke.strokeWidth = 1f
         c.drawPath(shape, stroke)
         val middle = left + r + 2f
-        glyph(c, glyph, middle, (top + bottom) / 2f, 24f, if (on == null && edge > middle + 6f) inkColor else textColor)
+        marks(c, glyph, middle, (top + bottom) / 2f, 24f, left, top, edge, bottom, on)
     }
 
     /** An upright tile with the corners of a card that fills from the bottom. [lean] is how far the liquid in it sways. */
@@ -384,7 +390,20 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
             c.drawPath(shape, stroke)
         }
         val y = bottom - 30f
-        glyph(c, glyph, (left + right) / 2f, y, 26f, if (on == null && level < y - 4f) inkColor else textColor)
+        marks(c, glyph, (left + right) / 2f, y, 26f, left, level, right, bottom, on)
+    }
+
+    /** An icon that can lie half in a white liquid, which fills the box. It is dark in there and light above it. */
+    private fun marks(
+        c: Canvas, name: String, cx: Float, cy: Float, size: Float, left: Float, top: Float, right: Float, bottom: Float, liquid: Int?
+    ) {
+        glyph(c, name, cx, cy, size, textColor)
+        if (liquid != null || right <= left || bottom <= top) return
+        c.save()
+        c.clipRect(left, top, right, bottom)
+        // Twice, so nothing of the light one shows at its edges.
+        glyph(c, name, cx, cy, size, inkColor, 2.0f)
+        c.restore()
     }
 
     /** A button of its own. [light] is how white it is: 0.9 stands out, 0.2 is clear. */

@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.appwidget.AppWidgetHostView
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.RectF
 import android.os.SystemClock
@@ -68,6 +70,21 @@ class WidgetLayer(context: Context, private val widgets: Widgets, private val ho
             invalidate()
         }
 
+    private val drained = Paint().apply {
+        colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
+    }
+
+    /** Shows widgets without their colours, for a theme that has none. */
+    var grey = false
+        set(value) {
+            if (field == value) return
+            field = value
+            for (h in shown) tone(h.view)
+        }
+
+    private fun tone(view: View) =
+        if (grey) view.setLayerType(View.LAYER_TYPE_HARDWARE, drained) else view.setLayerType(View.LAYER_TYPE_NONE, null)
+
     init {
         setWillNotDraw(false)
         clipChildren = false
@@ -88,6 +105,7 @@ class WidgetLayer(context: Context, private val widgets: Widgets, private val ho
             }
             val view = widgets.about(item.id)?.let { widgets.view(item.id, it) }
             val v = view ?: message(item)
+            tone(v)
             addView(v)
             shown.add(Held(item, v, view != null))
         }

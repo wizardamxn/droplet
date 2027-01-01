@@ -1,0 +1,158 @@
+// Dots for everything that lies above the home screen: the notification centre, folders, menus, lists and the lock page.
+// It is the same grid of lamps as in light.glsl. The lamps stay where they are on the screen, and a card that moves
+// passes under them. It is made from engine/pane.agsl and gets the same numbers. Lengths are in dp, y points down.
+
+uniform shader uWall;      // the wallpaper
+uniform shader uSoft;      // what lies behind the page, small and blurred
+uniform shader uShape;     // writing: how far a point is from the edge of the letters, as Relief.kt describes it
+uniform float4 uFit;       // from dp on the screen to pixels of the pictures: xy for uWall, zw for uSoft
+uniform float4 uShade;     // the colour of the page, and how much of it covers the blurred picture
+uniform float4 uLight;     // towards the light, its strength, and how much of the page has formed
+uniform float4 uTouchA;    // light under a finger: place on the screen, reach, strength
+uniform float4 uTouchB;
+uniform float4 uGlass;     // how far glass bends, how much it splits colours, how wide its edge is, how vivid it is
+uniform float4 uPlace;     // where 0,0 is on the screen, how much larger it is drawn, and pixels per dp
+uniform float4 uBox;       // middle, and half of the size. For writing: top left, pixels of uShape per dp, height
+uniform float4 uAcross;    // corners: top left, top right, bottom right, bottom left. Or the outline of a droplet
+uniform float4 uDown;
+uniform float4 uTint;      // the colour, and how much of it
+uniform float4 uKind;      // 0 a card, 1 a droplet, 2 the page itself, 3 writing. How much wallpaper, how solid, how glossy
+uniform float4 uMore;      // leans by xy, how dark its shadow is, and 1 if it holds a liquid
+uniform float4 uFill;      // the liquid: where it ends, how it leans, how much its end bulges, and 1 if it stands upright
+uniform float4 uInk;       // colour of the liquid
+
+const float3 WHITE = float3(0.957, 0.957, 0.945);
+
+float corner(float2 q, float2 r) {
+    float2 n = q / r;
+    float k = length(n);
+    return (k - 1.0) * k / max(length(n / r), 0.0001);
+}
+
+// The distance to the edge, negative inside.
+float card(float2 p) {
+    float2 a = p - uBox.xy + uBox.zw;
+    float2 b = uBox.xy + uBox.zw - p;
+    float2 r = float2(uAcross.x, uDown.x);
+    if (a.x < r.x && a.y < r.y) return corner(r - a, r);
+    r = float2(uAcross.y, uDown.y);
+    if (b.x < r.x && a.y < r.y) return corner(float2(r.x - b.x, r.y - a.y), r);
+    r = float2(uAcross.z, uDown.z);
+    if (b.x < r.x && b.y < r.y) return corner(r - b, r);
+    r = float2(uAcross.w, uDown.w);
+    if (a.x < r.x && b.y < r.y) return corner(float2(r.x - a.x, r.y - b.y), r);
+    return -min(min(a.x, b.x), min(a.y, b.y));
+}
+
+float droplet(float2 p) {
+    float2 q = (p - uBox.xy) / uBox.z;
+    float l = max(length(q), 0.0001);
+    float2 u = q / l;
+    float c2 = u.x * u.x - u.y * u.y;
+    float s2 = 2.0 * u.x * u.y;
+    return (l - 1.0 - dot(uAcross, float4(c2, s2, u.x * c2 - u.y * s2, u.y * c2 + u.x * s2))) * uBox.z;
+}
+
+// A page that is pulled out: uBox is its flat edge, its bulge, where the finger is, and the side it comes from.
+float pulled(float2 p) {
+    float2 q = uBox.w > 1.5 ? p.yx : uBox.w > 0.5 ? float2(p.x, -p.y) : p;
+    float far = min(abs(q.x - uBox.z) / 150.0, 1.0);
+    float up = 1.0 - far * far * far * (far * (far * 6.0 - 15.0) + 10.0);
+    float level = uBox.w > 1.5 || uBox.w < 0.5 ? uBox.x : -uBox.x;
+    return q.y - level - uBox.y * up;
+}
+
+// The numbers are those of Relief.kt.
+float written(float2 p) {
+    half4 s = uShape.eval((p - uBox.xy) * uBox.z);
+    return float(s.g) * 20.0 - float(s.r) * 10.0;
+}
+
+float shape(float2 p) {
+    return uKind.x < 0.5 ? card(p) : uKind.x < 1.5 ? droplet(p) : uKind.x < 2.5 ? pulled(p) : written(p);
+}
+
+half4 main(float2 p) {
+    float density = uPlace.w / uPlace.z;
+    float fine = max(floor(2.0 * density + 0.5), 3.0);
+    bool page = uKind.x > 1.5 && uKind.x < 2.5;
+    bool words = uKind.x > 2.5;
+    float wide = page || words ? fine * 2.0 : fine;
+
+    // The lamp that this pixel belongs to, and which point of the page it shows.
+    float2 here = (uPlace.xy + p * uPlace.z) * density;
+    float2 middle = (floor(here / wide) + 0.5) * wide;
+    float2 at = middle / density;
+    float2 m = (at - uPlace.xy) / uPlace.z;
+    float one = wide / uPlace.w;
+    float d = shape(m);
+    float away = length(here - middle);
+    float strong = uTint.a;
+
+    if (words) {
+        // Writing is nothing but lamps.
+        if (d > 0.35) return half4(0.0);
+        float lamp = clamp(wide * 0.455 + 0.5 - away, 0.0, 1.0);
+        return half4(half3(WHITE), 1.0) * half(lamp * uKind.z * min(uLight.w, 1.0));
+    }
+
+    float cover = clamp(0.5 - shape(p) * uPlace.w, 0.0, 1.0);
+    if (cover <= 0.0) return half4(0.0);
+
+    float3 plate = float3(0.020);
+    float3 c;
+    if (page) {
+        // What lies behind the page glimmers through it.
+        float grey = dot(float3(uSoft.eval(at * uFit.zw).rgb), float3(0.299, 0.587, 0.114));
+        c = WHITE * (0.050 + 0.16 * grey);
+        plate = float3(0.012);
+        if (uKind.w > 0.5) {
+            // The bare wallpaper of the lock page, as on the home screen.
+            grey = dot(float3(uWall.eval(at * uFit.xy).rgb), float3(0.299, 0.587, 0.114));
+            c = WHITE * (0.050 + 0.72 * grey);
+        }
+        // Its edge is a row of bright lamps, which go out as the page reaches its place.
+        if (d > -one && d <= 0.0) c = WHITE * mix(0.05, 0.95, uKind.y);
+        if (d > 0.0) c = float3(0.0);
+    } else {
+        // Weak colours only tell a card from the page. Strong ones are lit.
+        // A droplet always brings a colour along, so it only counts where it is meant to stand out.
+        float lit = uKind.x < 0.5 ? smoothstep(0.30, 0.90, strong) : smoothstep(0.74, 0.88, strong);
+        c = mix(WHITE * 0.05, uTint.rgb, lit);
+        plate = mix(float3(0.030), uTint.rgb * 0.72, lit * lit);
+        bool wet = false;
+        if (uMore.w > 0.5) {
+            // A level of lamps that fills it from the left, or from the bottom. Its last row is red.
+            bool up = uFill.w > 0.5;
+            float v = up ? (m.x - uBox.x) / uBox.z : (m.y - uBox.y) / uBox.w;
+            float end = (up ? uFill.x - m.y : m.x - uFill.x) - uFill.y * v;
+            wet = end < 0.0;
+            if (wet) {
+                c = end > -one * 1.5 && (up ? uFill.x - uBox.y + uBox.w : uBox.x + uBox.z - uFill.x) > one * 1.5 ? float3(1.0, 0.227, 0.125) : uInk.rgb;
+                plate = uInk.rgb * 0.60;
+            } else {
+                c = WHITE * 0.10;
+            }
+        }
+        // The outline is a line of lamps.
+        if (d > -one && !wet) c = max(c, WHITE * 0.34);
+        if (d > 0.0) c = plate;
+    }
+
+    // The finger lights the lamps around it.
+    float glow = 0.0;
+    if (uTouchA.w > 0.0) {
+        float2 to = at - uTouchA.xy;
+        glow += exp(-dot(to, to) / (uTouchA.z * uTouchA.z)) * uTouchA.w;
+    }
+    if (uTouchB.w > 0.0) {
+        float2 to = at - uTouchB.xy;
+        glow += exp(-dot(to, to) / (uTouchB.z * uTouchB.z)) * uTouchB.w;
+    }
+    c += WHITE * glow * 0.34;
+
+    float level = clamp(max(c.r, max(c.g, c.b)), 0.0, 1.0);
+    float lamp = clamp(wide * mix(0.17, 0.455, sqrt(level)) + 0.5 - away, 0.0, 1.0);
+    c = mix(plate, c, lamp);
+    return half4(half3(clamp(c, 0.0, 1.0)), 1.0) * half(cover * uKind.z);
+}

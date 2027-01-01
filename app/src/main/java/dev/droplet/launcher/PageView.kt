@@ -296,6 +296,15 @@ open class Overlay(context: Context, private val side: Side) : FrameLayout(conte
         val w = width.toFloat()
         val h = height.toFloat()
         if (side == Side.POINT || !partly) {
+            glassOn(canvas)?.takeIf { it.own }?.let { glass ->
+                if (fade < 255) canvas.saveLayerAlpha(0f, 0f, w, h, fade) else canvas.save()
+                canvas.scale(unit, unit)
+                begin(glass, -ground.x, -ground.y)
+                glass.cover(canvas, false)
+                glass.end()
+                canvas.restore()
+                return
+            }
             if (backdrop != null) canvas.drawRect(0f, 0f, w, h, paint)
             canvas.drawRect(0f, 0f, w, h, shade)
             return

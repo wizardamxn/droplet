@@ -64,6 +64,7 @@ airplane mode, hotspot, dark mode and NFC. It ends when the phone restarts.
 | `wallpaper.glsl`, or `wallpaper.webp`, `.png` or `.jpg` | The wallpaper. The `.glsl` file wins if both are there |
 | A `.ttf` or `.otf` file | The font named in `theme.json` |
 | `light.glsl` (optional) | How the glass bends the wallpaper and catches the light. Start from a copy of `engine/light.glsl` |
+| `pane.agsl` (optional) | What pages, cards, menus and the lock page are made of. Start from a copy of `engine/pane.agsl`. Needs Android 13; older phones keep the flat drawing |
 | `glass.glsl` (optional) | The shape, colour and shadow of the glass. Start from a copy of `engine/glass.glsl` |
 
 If you chose another wallpaper on the phone, it stays when the theme changes. To see the theme's own, hold an empty spot on the
@@ -86,6 +87,7 @@ A `glass.glsl` from before Droplet 0.8 no longer fits. The phone tells you, and 
 | `text.color`, `text.shadow` | Colours of the texts and of the shadow behind icon names |
 | `panel` | Tint over the blurred wallpaper on the notification, app, folder and widget pages. In `#8C08262E`, the `8C` in front is how solid it is |
 | `badge` | Colour of the numbers on icons |
+| `grey` | `true` takes the colours out of widgets and of app icons on pages |
 | `darkStatusIcons` | `true` for dark battery and signal icons on a light wallpaper |
 | `colors` | Your named colours, used in `home.json` |
 | `glyphs` | Your own icon drawings as SVG path text on a 24 x 24 grid, drawn as lines. A drawing with the same name replaces the one in `engine/glyphs.json` |
@@ -117,7 +119,7 @@ own buttons in Droplet settings sees those first instead.
 
 | Type | Settings |
 | --- | --- |
-| `clock` | `x`, `y`, `size`, `weight`, `spacing`, `align` (left, center, right), `color`, `format` |
+| `clock` | `x`, `y`, `size`, `weight`, `spacing`, `align` (left, center, right), `color`, `format`, and `dots`: `true` writes it with the lamps of the Dots theme |
 | `date` | The same. `format` is like `EEEE, d MMMM` |
 | `battery` | The same, without `format` |
 | `text` | The same, with your own words in `text` |

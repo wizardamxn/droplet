@@ -135,6 +135,11 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
 
     /** The glass for everything above the home screen. Null on phones older than Android 13. */
     private var pageGlass: LiveGlass? = null
+    private var enginePane = ""
+
+    /** The program that [pageGlass] was made from. */
+    private var paneSource = ""
+    private var sharpBackdrop: Bitmap? = null
     private val expanded = HashSet<String>()
 
     /** Droplet draws its own line at the top, so a swipe from the very top opens its own page. */
@@ -162,13 +167,8 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         renderer = GlassRenderer(resources.displayMetrics.density, engine("glass.glsl"), engine("light.glsl"), this)
         renderer.rhythm.rates = rates
         renderer.quality = settings.getInt("quality", 2)
-        if (Build.VERSION.SDK_INT >= 33) pageGlass = try {
-            LiveGlass(engine("pane.agsl")).also { it.density = unit }
-        } catch (e: RuntimeException) {
-            // This phone does not understand the program, so the pages keep the flat glass of older phones.
-            pageProblem = e.message.orEmpty().take(300)
-            null
-        }
+        enginePane = engine("pane.agsl")
+        makePageGlass(enginePane)
         setPageGlass()
         renderer.clarity = settings.getInt("clarity", 1).coerceIn(0, 2)
         followsPhone = settings.getBoolean("followsPhone", true)
@@ -673,11 +673,17 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
                         done(null)
                         return@post
                     }
+                    val pane = ready.stage.theme.paneSource ?: enginePane
+                    if (pane != paneSource && !makePageGlass(pane)) {
+                        if (paneSource != enginePane) makePageGlass(enginePane)
+                        say("This theme's pane.agsl does not work on this phone, so pages have the usual glass.")
+                    }
                     greet(0f)
                     if (ready.stage.theme.glassSource?.let { GlassRenderer.isNew(it) } == false) {
                         say("This theme's glass.glsl was made for an older Droplet, so you see the usual glass.")
                     }
                     layer.color = a.textColor
+                    layer.grey = a.theme.grey
                     ghost.style(a, ready.stage.theme.radius * surface.width / unit / ready.stage.theme.home.width)
                     drawer.style(a, ready.fonts)
                     panel.style(a, ready.fonts)
@@ -713,6 +719,27 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             }
         }
         wake()
+    }
+
+    /** Makes what pages and cards consist of. Returns false if this phone does not understand the program. */
+    private fun makePageGlass(source: String): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return true
+        try {
+            val fresh = LiveGlass(source, source != enginePane)
+            fresh.density = unit
+            fresh.moves = pageGlass?.moves ?: true
+            val soft = backdrop
+            val sharp = sharpBackdrop
+            if (soft != null && sharp != null) fresh.wallpaper(soft, sharp)
+            pageGlass = fresh
+            paneSource = source
+        } catch (e: RuntimeException) {
+            // Without one the pages have the flat glass of older phones.
+            pageProblem = e.message.orEmpty().take(300)
+            return false
+        }
+        setPageGlass()
+        return true
     }
 
     /** The setting for the glass counts for the pages too. */
@@ -787,6 +814,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     override fun onBackdrop(soft: Bitmap, sharp: Bitmap) {
         ui.post {
             backdrop = soft
+            sharpBackdrop = sharp
             pageGlass?.wallpaper(soft, sharp)
             if (LockWatch.isOn(this)) keepForLock()
             showBackdrop()
@@ -2730,7 +2758,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     }
 
     companion object {
-        private const val VERSION = "Droplet 0.10.5"
+        private const val VERSION = "Droplet 0.11.0"
         private const val COLUMNS = 4
 
         /** Tells the answer with a picture from the answers for widgets. */

@@ -67,7 +67,13 @@ class LockLook private constructor(
             val art = GlassArt(theme, density) { fonts.weight(it) }
             val quality = settings.getInt("quality", 2)
             val glass = if (Build.VERSION.SDK_INT >= 33 && quality > 0) try {
-                LiveGlass(context.assets.open("engine/pane.agsl").bufferedReader().use { it.readText() }).also {
+                val usual = context.assets.open("engine/pane.agsl").bufferedReader().use { it.readText() }
+                val made = try {
+                    theme.paneSource?.let { LiveGlass(it, true) } ?: LiveGlass(usual)
+                } catch (e: RuntimeException) {
+                    LiveGlass(usual)
+                }
+                made.also {
                     it.density = density
                     it.full = quality == 2
                     val less = if (theme.glass.blur > 1.5f) 4 else 2

@@ -59,9 +59,11 @@ object Where {
  * The glass of the home screen for everything that Android draws itself: the notification centre, folders, menus and
  * lists. Android can run a small program for every pixel since version 13, so only make one of these there.
  * Making one fails with an IllegalArgumentException if this phone does not understand the program.
+ * [own] says that the program belongs to a theme. Then it also draws pages that are fully open, and the wallpaper of the
+ * lock page, because neither has to look like glass.
  */
 @TargetApi(33)
-class LiveGlass(source: String) {
+class LiveGlass(source: String, val own: Boolean = false) {
 
     private val shader = RuntimeShader(source)
     private val paint = Paint().apply { shader = this@LiveGlass.shader }
@@ -278,6 +280,17 @@ class LiveGlass(source: String) {
             Side.BOTTOM -> c.drawRect(0f, high - room, wide, high, paint)
             else -> c.drawRect(0f, 0f, wide, room, paint)
         }
+    }
+
+    /** A page that covers the screen, or the bare wallpaper as this material shows it. Only for a theme's [own] program. */
+    fun cover(c: Canvas, wallpaper: Boolean) {
+        box[0] = high + 60f
+        box[1] = 0f
+        box[2] = 0f
+        box[3] = 0f
+        colour(WHITE, 0f)
+        prepare(2f, 0f, 1f, if (wallpaper) 1f else 0f, 0f, 0f, 24f, 0f)
+        c.drawRect(0f, 0f, wide, high, paint)
     }
 
     /** Writing made of glass, with its top left corner at [x], [y]. */

@@ -1,0 +1,79 @@
+{
+  "width": 390,
+  "height": 870,
+  "items": [
+    {
+      "type": "clock",
+      "x": 22,
+      "y": 196,
+      "size": 126,
+      "weight": 800,
+      "spacing": -0.03,
+      "dots": true
+    },
+    {
+      "type": "date",
+      "x": 24,
+      "y": 232,
+      "size": 13,
+      "weight": 600,
+      "spacing": 0.16,
+      "format": "EEE dd MMM",
+      "color": "#FF3A20"
+    },
+    {
+      "type": "battery",
+      "x": 366,
+      "y": 232,
+      "size": 13,
+      "weight": 600,
+      "spacing": 0.1,
+      "align": "right",
+      "color": "#8F8F8B"
+    },
+    {
+      "type": "icons",
+      "x": 18,
+      "y": 440,
+      "width": 354,
+      "columns": 4,
+      "rowHeight": 103,
+      "labels": true,
+      "apps": [
+        { "app": "calendar", "label": "Calendar" },
+        { "app": "weather", "label": "Weather" },
+        { "app": "notes", "label": "Notes" },
+        { "app": "clock", "label": "Clock" },
+        { "app": "gallery", "label": "Gallery" },
+        { "app": "music", "label": "Music" },
+        { "app": "files", "label": "Files" },
+        { "app": "calculator", "label": "Calculator" },
+        { "app": "mail", "label": "Mail" },
+        { "app": "maps", "label": "Maps" },
+        { "app": "contacts", "label": "Contacts" },
+        { "app": "settings", "label": "Settings" }
+      ]
+    },
+    {
+      "type": "search",
+      "x": 195,
+      "y": 733,
+      "size": 20
+    },
+    {
+      "type": "icons",
+      "x": 18,
+      "y": 812,
+      "width": 354,
+      "columns": 4,
+      "labels": false,
+      "apps": [
+        { "app": "phone", "label": "Phone" },
+        { "app": "messages", "label": "Messages" },
+        { "app": "browser", "label": "Browser" },
+        { "app": "camera", "label": "Camera" }
+      ],
+      "dock": true
+    }
+  ]
+}

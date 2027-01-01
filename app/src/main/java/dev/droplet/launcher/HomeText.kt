@@ -206,7 +206,8 @@ class HomeText(context: Context) : View(context) {
             val now = Date()
             for ((spec, paint) in texts) {
                 paint.textSize = spec.size * minOf(sx, sy) * unit
-                canvas.drawText(words(spec, now), spec.x * sx * unit, spec.y * sy * unit, paint)
+                if (spec.dots) lamps(canvas, words(spec, now), spec.x * sx * unit, spec.y * sy * unit, paint)
+                else canvas.drawText(words(spec, now), spec.x * sx * unit, spec.y * sy * unit, paint)
             }
         } else if (number in empty && rings.isEmpty()) {
             label.textSize = 15f * unit
@@ -215,6 +216,35 @@ class HomeText(context: Context) : View(context) {
         }
         icons(canvas, number, hidden, w, h, false)
     }
+
+    private val lit = HashMap<String, FloatArray>()
+
+    /** Writes with lamps. Their grid is the one in the light.glsl of Dots, so both fall on the same places. */
+    private fun lamps(canvas: Canvas, words: String, x: Float, y: Float, paint: Paint) {
+        val cell = maxOf(floor(2f * unit + 0.5f), 3f) * 2f
+        val places = lit.getOrPut("$words $x $y ${paint.textSize} ${paint.textAlign} $width") {
+            // Only the last few are of any use again.
+            if (lit.size > 4) lit.clear()
+            // One pixel for each lamp.
+            val b = Bitmap.createBitmap(ceil(width / cell).toInt(), ceil(height / cell).toInt(), Bitmap.Config.ARGB_8888)
+            Canvas(b).apply {
+                scale(1f / cell, 1f / cell)
+                drawText(words, x, y, paint)
+            }
+            val pixels = IntArray(b.width * b.height)
+            b.getPixels(pixels, 0, b.width, 0, 0, b.width, b.height)
+            val on = pixels.indices.filter { pixels[it] ushr 24 > 127 }
+            FloatArray(on.size * 2) { i ->
+                val at = on[i / 2]
+                ((if (i % 2 == 0) at % b.width else at / b.width) + 0.5f) * cell
+            }
+        }
+        lamp.color = paint.color
+        lamp.strokeWidth = cell * 0.91f
+        canvas.drawPoints(places, lamp)
+    }
+
+    private val lamp = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
 
     /** The names and badges of a page's icons, either in the dock or above it. */
     private fun icons(canvas: Canvas, number: Int, hidden: Int, w: Float, h: Float, dock: Boolean) {

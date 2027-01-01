@@ -73,7 +73,9 @@ class TextSpec(
     val spacing: Float,
     val align: String,
     val format: String,
-    val color: Int
+    val color: Int,
+    /** Drawn as lamps, on the same grid as those of a theme like Dots. */
+    val dots: Boolean = false
 )
 
 /** What the panel shows when you swipe down, and in which order. */
@@ -158,7 +160,11 @@ class Theme(
     val badgeColor: Int,
     val panel: PanelSpec,
     /** How [wallpaperImage] lies on the screen if it is a picture of yours. */
-    val wallpaperLook: WallLook? = null
+    val wallpaperLook: WallLook? = null,
+    /** What pages, cards and menus are made of, if not of glass. */
+    val paneSource: String? = null,
+    /** App icons on pages, and widgets, lose their colours. */
+    val grey: Boolean = false
 ) {
     /** True if it has another wallpaper than the one in its files. */
     var isDressed = false
@@ -167,7 +173,7 @@ class Theme(
     /** The same theme with another wallpaper, and pages and menus in a colour that suits it. */
     fun dressed(source: String?, image: ByteArray?, look: WallLook?, panelColor: Int) = Theme(
         id, name, glass, radius, outlines, textColor, shadowColor, panelColor, darkStatusIcons, fontName, font, glyphs, home,
-        glassSource, lightSource, source, image, badgeColor, panel, look
+        glassSource, lightSource, source, image, badgeColor, panel, look, paneSource, grey
     ).also { it.isDressed = true }
 
     companion object {
@@ -190,7 +196,7 @@ class Theme(
 
         fun read(files: ThemeFiles, engineGlyphs: Map<String, String>): Theme {
             val look = open(files, "theme.json")
-            look.allow("name", "glass", "droplet", "text", "panel", "darkStatusIcons", "font", "colors", "glyphs", "badge")
+            look.allow("name", "glass", "droplet", "text", "panel", "darkStatusIcons", "font", "colors", "glyphs", "badge", "grey")
 
             val g = look.child("glass")
             g.allow("merge", "bend", "blur", "rainbow", "tint", "edge")
@@ -259,7 +265,9 @@ class Theme(
                 wallpaperSource = wallpaper,
                 wallpaperImage = image,
                 badgeColor = if (look.has("badge")) look.color("badge") else 0xFFD93A4A.toInt(),
-                panel = panel(files)
+                panel = panel(files),
+                paneSource = files.bytes("pane.agsl")?.let { decode(it) },
+                grey = look.flag("grey", false)
             )
         }
 
@@ -399,7 +407,7 @@ class Theme(
         }
 
         private fun text(item: Node, kind: String, themeColor: Int): TextSpec {
-            item.allow("type", "x", "y", "size", "weight", "spacing", "align", "format", "text", "color")
+            item.allow("type", "x", "y", "size", "weight", "spacing", "align", "format", "text", "color", "dots")
             val align = item.text("align", "left")
             if (align !in listOf("left", "center", "right")) throw item.problem("\"align\" must be left, center or right")
             val format = when (kind) {
@@ -424,7 +432,8 @@ class Theme(
                 spacing = item.number("spacing", -0.3f, 1f, 0f),
                 align = align,
                 format = format,
-                color = if (item.has("color")) item.color("color") else themeColor
+                color = if (item.has("color")) item.color("color") else themeColor,
+                dots = item.flag("dots", false)
             )
         }
 

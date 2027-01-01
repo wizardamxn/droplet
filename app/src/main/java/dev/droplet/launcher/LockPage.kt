@@ -86,7 +86,17 @@ class LockPage(context: Context, private val unlock: () -> Unit) : FrameLayout(c
         // The picture lives on the graphics chip, so nothing else can draw it.
         if (!canvas.isHardwareAccelerated && wall.config == Bitmap.Config.HARDWARE) return
         whole.set(0f, 0f, width.toFloat(), height.toFloat())
-        canvas.drawBitmap(wall, null, whole, picture)
+        val own = glassOn(canvas)?.takeIf { it.own }
+        if (own == null) {
+            canvas.drawBitmap(wall, null, whole, picture)
+        } else {
+            canvas.save()
+            canvas.scale(unit, unit)
+            begin(own, 0f, 0f)
+            own.cover(canvas, true)
+            own.end()
+            canvas.restore()
+        }
         // It gets darker as the column leaves, like the question for your PIN that follows.
         // Flat glass is clear, so without the live kind the wallpaper is always a little darker behind the words.
         val dark = maxOf(if (glassOn(canvas) == null) 0.42f else 0f, 0.70f * share)

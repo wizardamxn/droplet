@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url'
 const here = dirname(fileURLToPath(import.meta.url))
 const themes = join(here, 'themes')
 const windows = process.platform === 'win32'
-const SENT = /\.(json|glsl|webp|png|jpe?g|ttf|otf|txt)$/i
+const SENT = /\.(json|glsl|agsl|webp|png|jpe?g|ttf|otf|txt)$/i
 const SAFE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/
 const wait = (ms) => new Promise((done) => setTimeout(done, ms))
 const time = () => new Date().toLocaleTimeString()

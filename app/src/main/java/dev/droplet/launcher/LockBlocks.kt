@@ -23,7 +23,8 @@ class ClockBlock(private val art: GlassArt) : Block() {
     }
 
     override fun height(width: Float): Float {
-        if (size == 0f && time.isNotEmpty()) size = fitting(art, time, width)
+        // Before the page has its size there is no width to fit into, and a size from then would stay.
+        if (size == 0f && time.isNotEmpty() && width > 24f) size = fitting(art, time, width)
         return TOP + size * 0.80f + 44f
     }
 
