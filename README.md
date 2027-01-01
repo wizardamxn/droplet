@@ -105,7 +105,9 @@ Everything is in `app/src/main`.
 | `SwitchHelper.kt` | Passes requests to the helper that a computer started |
 | `HotspotTool.kt` | Started by that helper, not by the app: turns the hotspot on or off |
 | `Drawer.kt`, `Shelf.kt` | All apps, with search, and their rows of droplets |
-| `Widgets.kt`, `WidgetPage.kt` | Adding widgets from other apps, and the page for them |
+| `Widgets.kt`, `WidgetPage.kt` | Adding widgets, and the page for them |
+| `OwnWidgets.kt` | Droplet's own widgets, music and battery, and YouTube Music's widget in the look of the theme |
+| `SongLog.kt` | The songs that were played lately, for the music widget. Kept on the phone |
 | `NoteService.kt`, `MusicWatch.kt`, `Controls.kt` | Notifications, playback, switches and sliders |
 | `HomeText.kt` | Clock, date, battery, icon names and the dots for the pages |
 | `Scene.kt` | Motion of the droplets and the water. No Android code |

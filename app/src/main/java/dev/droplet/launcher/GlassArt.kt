@@ -334,11 +334,11 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
         c.drawRect(left, y - 0.4f, right, y + 0.4f, fill)
     }
 
-    /** A wide pill that fills from the left. [lean] is how far the liquid in it sways while it moves. */
-    fun slider(c: Canvas, left: Float, top: Float, right: Float, bottom: Float, value: Float, glyph: String, lean: Float = 0f) {
+    /** A wide pill that fills from the left. [lean] is how far the liquid in it sways while it moves. [liquid] is its colour. */
+    fun slider(c: Canvas, left: Float, top: Float, right: Float, bottom: Float, value: Float, glyph: String, lean: Float = 0f, liquid: Int? = null) {
         val r = (bottom - top) / 2f
         live(c)?.let {
-            val on = theme.panel.onColor
+            val on = liquid ?: theme.panel.onColor
             val level = left + (right - left) * value.coerceIn(0f, 1f)
             it.tube(c, left, top, right, bottom, level, lean, on ?: Color.WHITE, if (on != null) 0.86f else 0.88f)
             val middle = left + r + 2f
@@ -352,7 +352,7 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
         c.drawPath(shape, fill)
         c.save()
         c.clipPath(shape)
-        val on = theme.panel.onColor
+        val on = liquid ?: theme.panel.onColor
         fill.color = if (on != null) alpha(on, 0.85f) else white(0.88f)
         val edge = left + (right - left) * value.coerceIn(0f, 1f)
         c.drawRect(left, top, edge, bottom, fill)
@@ -367,8 +367,8 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
     }
 
     /** An upright tile with the corners of a card that fills from the bottom. [lean] is how far the liquid in it sways. */
-    fun column(c: Canvas, left: Float, top: Float, right: Float, bottom: Float, value: Float, glyph: String, lean: Float, kind: Int) {
-        val on = theme.panel.onColor
+    fun column(c: Canvas, left: Float, top: Float, right: Float, bottom: Float, value: Float, glyph: String, lean: Float, kind: Int, liquid: Int? = null) {
+        val on = liquid ?: theme.panel.onColor
         val corners = theme.panel.corners[kind % theme.panel.corners.size]
         val level = bottom - (bottom - top) * value.coerceIn(0f, 1f)
         val glass = live(c)
@@ -416,12 +416,11 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
         pill(c, left, top, right, bottom, white(light))
     }
 
-    /** A flat pill, for something that lies on glass. */
-    fun pill(c: Canvas, left: Float, top: Float, right: Float, bottom: Float, color: Int) {
-        val r = (bottom - top) / 2f
+    /** A flat pill, for something that lies on glass. A smaller [corner] makes it a tile. */
+    fun pill(c: Canvas, left: Float, top: Float, right: Float, bottom: Float, color: Int, corner: Float = (bottom - top) / 2f) {
         box.set(left, top, right, bottom)
         fill.color = color
-        c.drawRoundRect(box, r, r, fill)
+        c.drawRoundRect(box, corner, corner, fill)
     }
 
     /** A picture in the middle of a place, no bigger than [scale] times its size. */

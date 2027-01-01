@@ -200,7 +200,10 @@ class SliderBlock(
 }
 
 /** What is playing now. */
-class Song(val title: String, val artist: String, val picture: Bitmap?, val playing: Boolean, val packageName: String)
+/** What a player plays now. [liked] is null if the player has no way to like it. */
+class Song(
+    val title: String, val artist: String, val picture: Bitmap?, val playing: Boolean, val packageName: String, val liked: Boolean? = null
+)
 
 class MusicBlock(
     private val art: GlassArt,

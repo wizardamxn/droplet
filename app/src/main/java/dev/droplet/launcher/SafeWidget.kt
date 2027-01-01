@@ -17,6 +17,9 @@ class SafeWidget(context: Context, private val failed: (Throwable) -> Unit) : Ap
     var broken = false
         private set
 
+    /** Called after its app has sent something new. */
+    var changed: () -> Unit = {}
+
     private fun fail(e: Throwable) {
         if (broken) return
         broken = true
@@ -27,6 +30,7 @@ class SafeWidget(context: Context, private val failed: (Throwable) -> Unit) : Ap
         if (broken) return
         try {
             super.updateAppWidget(views)
+            changed()
         } catch (e: Throwable) {
             fail(e)
         }

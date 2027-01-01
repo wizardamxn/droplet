@@ -111,9 +111,10 @@ void main() {
             // The theme's own drawings are white already.
             bright = mix(apart, bright, smoothstep(0.96, 0.99, usual));
 #endif
-            // Under a finger an icon shows its own colours.
-            vec3 own = c.rgb * bright / max(max(c.r, max(c.g, c.b)), 0.01);
-            mark = vec4(mix(WHITE * bright, own, clamp(b.w < 0.0 ? 0.0 : uColor[i].w, 0.0, 1.0)), c.a);
+            // The lamps have the icon's own colours, and light up a little more under a finger.
+            float top = max(c.r, max(c.g, c.b));
+            float level = mix(bright, max(bright, top), 0.55 + 0.45 * clamp(uColor[i].w, 0.0, 1.0));
+            mark = vec4(c.rgb * level / max(top, 0.06), c.a);
         }
         ink = mix(ink, mark, h);
     }

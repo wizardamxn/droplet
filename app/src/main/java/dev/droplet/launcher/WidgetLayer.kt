@@ -1,7 +1,6 @@
 package dev.droplet.launcher
 
 import android.annotation.SuppressLint
-import android.appwidget.AppWidgetHostView
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.ColorMatrix
@@ -83,7 +82,7 @@ class WidgetLayer(context: Context, private val widgets: Widgets, private val ho
         }
 
     private fun tone(view: View) =
-        if (grey) view.setLayerType(View.LAYER_TYPE_HARDWARE, drained) else view.setLayerType(View.LAYER_TYPE_NONE, null)
+        if (grey && view !is OwnWidget) view.setLayerType(View.LAYER_TYPE_HARDWARE, drained) else view.setLayerType(View.LAYER_TYPE_NONE, null)
 
     init {
         setWillNotDraw(false)
@@ -103,7 +102,7 @@ class WidgetLayer(context: Context, private val widgets: Widgets, private val ho
                 shown.add(old)
                 continue
             }
-            val view = widgets.about(item.id)?.let { widgets.view(item.id, it) }
+            val view = widgets.view(item.id)
             val v = view ?: message(item)
             tone(v)
             addView(v)
@@ -155,9 +154,9 @@ class WidgetLayer(context: Context, private val widgets: Widgets, private val ho
             val y = (box.top * unit).roundToInt()
             h.view.layout(x, y, x + h.view.measuredWidth, y + h.view.measuredHeight)
             val size = box.width().toInt() to box.height().toInt()
-            if (h.told != size) (h.view as? AppWidgetHostView)?.let {
+            if (h.told != size) {
                 h.told = size
-                widgets.tellSize(it, size.first, size.second)
+                widgets.tellSize(h.view, size.first, size.second)
             }
         }
         arrange()
@@ -173,6 +172,8 @@ class WidgetLayer(context: Context, private val widgets: Widgets, private val ho
             }
             // Still measured, so it is ready when its page comes.
             h.view.visibility = if (abs(away) < 1f) View.VISIBLE else View.INVISIBLE
+            // What lies behind its glass has changed.
+            if (h.view.visibility == View.VISIBLE) (h.view as? OwnWidget)?.fresh()
         }
         invalidate()
     }
@@ -325,6 +326,7 @@ class WidgetLayer(context: Context, private val widgets: Widgets, private val ho
     private fun move(h: Held, e: MotionEvent) {
         h.view.translationX = e.x - grabX - h.view.left
         h.view.translationY = e.y - grabY - h.view.top
+        (h.view as? OwnWidget)?.fresh()
     }
 
     /** The lifted widget glides to its place, which may be a new one. */
@@ -342,7 +344,7 @@ class WidgetLayer(context: Context, private val widgets: Widgets, private val ho
         h.view.visibility = View.VISIBLE
         h.gliding = SystemClock.uptimeMillis() + 280
         h.view.animate().translationX((item.page - at) * width).translationY(0f)
-            .scaleX(1f).scaleY(1f).alpha(1f).setDuration(260).start()
+            .scaleX(1f).scaleY(1f).alpha(1f).setDuration(260).withEndAction { (h.view as? OwnWidget)?.fresh() }.start()
         requestLayout()
     }
 
@@ -407,6 +409,9 @@ class WidgetLayer(context: Context, private val widgets: Widgets, private val ho
         return true
     }
 
+    /** Tells if something at this point, in dp, lies above the widgets and takes the touch. */
+    var covered: (x: Float, y: Float) -> Boolean = { _, _ -> false }
+
     /** While a widget is being stretched, every touch belongs to that. */
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
         if (stretching != null) {
@@ -415,6 +420,7 @@ class WidgetLayer(context: Context, private val widgets: Widgets, private val ho
         }
         // While the pages move, a touch catches them.
         if (e.actionMasked == MotionEvent.ACTION_DOWN && abs(at - at.roundToInt()) > 0.01f) return false
+        if (e.actionMasked == MotionEvent.ACTION_DOWN && covered(e.x / unit, e.y / unit)) return false
         return super.dispatchTouchEvent(e)
     }
 

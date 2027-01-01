@@ -3,6 +3,7 @@ package dev.droplet.launcher
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.ActivityOptions
+import android.app.SearchManager
 import android.app.WallpaperManager
 import android.app.role.RoleManager
 import android.content.BroadcastReceiver
@@ -86,6 +87,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     private lateinit var folder: Panel
     private lateinit var crashes: Crashes
     private lateinit var widgets: Widgets
+    private lateinit var own: OwnWidgets
     private lateinit var widgetPage: WidgetPage
     private lateinit var layer: WidgetLayer
     private lateinit var ghost: Ghost
@@ -179,6 +181,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             Where.glass?.let { glass ->
                 glass.light.tilt(x, y)
                 for (page in pages) if (page.visibility == View.VISIBLE) page.relight()
+                own.relight()
                 if (menu.visibility == View.VISIBLE) menu.invalidate()
             }
         }
@@ -193,6 +196,11 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         }
         text = HomeText(this)
         text.hint = "Hold an app in the list and drag it here,\nor hold this spot to add a widget."
+        val moved = getSharedPreferences("texts", Context.MODE_PRIVATE)
+        text.spots = object : HomeText.Spots {
+            override fun get(name: String) = moved.getString(name, null)
+            override fun put(name: String, value: String?) = moved.edit().putString(name, value).apply()
+        }
         val saved = getSharedPreferences("choices", Context.MODE_PRIVATE)
         places = Places(object : Places.Store {
             override fun get(slot: String) = saved.getString(slot, null)
@@ -223,9 +231,11 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         panel = Panel(this, Side.TOP)
         folder = Panel(this, Side.POINT)
         sheet = Panel(this, Side.BOTTOM)
-        widgets = Widgets(this, ui, crashes, ::work)
+        own = OwnWidgets(this, ownHost)
+        widgets = Widgets(this, ui, crashes, own, ::work)
         widgetPage = WidgetPage(this, widgets)
         layer = WidgetLayer(this, widgets, widgetHost)
+        layer.covered = { x, y -> text.textAt(x, y) >= 0 }
         ghost = Ghost(this)
         widgets.onBroken = ::rebuildWidget
         widgets.onPick = { blocks, first ->
@@ -250,7 +260,10 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             ui.removeCallbacks(refresh)
             ui.postDelayed(refresh, 60)
         }, ::explainRefusal)
-        music = MusicWatch(this) { fillPanel() }
+        music = MusicWatch(this) {
+            fillPanel()
+            playingSoon()
+        }
         panel.onClosed = {
             expanded.clear()
             switches?.fold()
@@ -746,11 +759,13 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     private fun setPageGlass() {
         Where.glass = pageGlass?.takeIf { renderer.quality > 0 }
         pageGlass?.full = renderer.quality == 2
+        if (::own.isInitialized) own.relight()
     }
 
     private fun showBackdrop() {
         val color = current?.stage?.theme?.panelColor ?: return
         for (page in pages) if (page !== folder) page.setBackdrop(backdrop, color, art?.theme)
+        own.relight()
     }
 
     /** Prepares the pages while nothing happens, so the first swipe does not stutter. */
@@ -1707,6 +1722,10 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     private var touched: Droplet? = null
     private var pulled: Overlay? = null
 
+    /** The clock or another text under the finger, and whether it follows the finger already. */
+    private var onText = -1
+    private var textMoves = false
+
     /** This finger stopped pages that were moving, so it is no tap on anything. */
     private var caught = false
 
@@ -1717,11 +1736,16 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             val scene = scene() ?: return false
             caught = pager.moving
             touched = if (caught) null else synchronized(scene) { scene.touchDown(x, y) }
-            return touched != null
+            textMoves = false
+            onText = if (caught || touched != null) -1 else text.textAt(x, y)
+            if (onText >= 0) text.grabText(onText, x, y)
+            return touched != null || onText >= 0
         }
 
         override fun release() {
             if (carry.active) carry.cancel()
+            text.letTextGo(false)
+            textMoves = false
             scene()?.let { synchronized(it) { it.touchUp() } }
             wake()
         }
@@ -1745,6 +1769,14 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         }
 
         override fun carry(x: Float, y: Float, first: Boolean) {
+            if (onText >= 0) {
+                if (first) {
+                    dropMenu()
+                    textMoves = true
+                }
+                text.dragText(x, y)
+                return
+            }
             if (first) {
                 val d = touched ?: return
                 val page = home() ?: return
@@ -1758,6 +1790,12 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         }
 
         override fun drop() {
+            if (textMoves) {
+                textMoves = false
+                text.letTextGo(true)
+                frontsSoon()
+                return
+            }
             carry.drop()
             wake()
         }
@@ -1993,6 +2031,67 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         }
     })
 
+    // ---- Droplet's own widgets ----
+
+    private val ownHost = object : OwnWidgets.Host {
+        override val musicAllowed get() = NoteService.isAllowed(this@HomeActivity)
+        override fun appeared() = playingSoon()
+
+        override fun music(song: Song?, action: String) {
+            when {
+                song != null -> pressMusic(song, action)
+                !musicAllowed -> openNoteAccess()
+                else -> apps.find("music")?.let { open(it, null) } ?: say("No music app was found.")
+            }
+        }
+
+        override fun play(track: Track) {
+            if (music.play(track)) return
+            // Its player is closed, so it has to open to find the song.
+            val find = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).setPackage(track.packageName)
+                .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Media.ENTRY_CONTENT_TYPE)
+                .putExtra(MediaStore.EXTRA_MEDIA_TITLE, track.title)
+                .putExtra(MediaStore.EXTRA_MEDIA_ARTIST, track.artist)
+                .putExtra(SearchManager.QUERY, "${track.title} ${track.artist}".trim())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                startActivity(find)
+            } catch (e: RuntimeException) {
+                apps.ofPackage(track.packageName)?.let { open(it, null) }
+            }
+        }
+
+        override fun battery() = startSafely(Intent(Intent.ACTION_POWER_USAGE_SUMMARY))
+    }
+
+    /** Players send several changes at once, so the widgets wait for the last of them. */
+    private fun playingSoon() {
+        ui.removeCallbacks(nowPlaying)
+        ui.postDelayed(nowPlaying, 90)
+    }
+
+    private val nowPlaying = Runnable {
+        // While the home screen is away nothing is known, and the widgets keep what they show.
+        if (!own.showsMusic) return@Runnable
+        if (!music.on) {
+            if (!ownHost.musicAllowed) own.playing(null, emptyList())
+            return@Runnable
+        }
+        work {
+            val song = music.song()
+            SongLog.load(this)
+            val next = music.next()
+            // Songs you played come first, as you may want them again. What the player has next fills the rest.
+            val known = SongLog.played.map { old ->
+                val there = next.firstOrNull { SongLog.same(it, old.title, old.artist) } ?: return@map old
+                Track(old.title, old.artist, old.picture ?: there.picture, old.packageName, there.mediaId ?: old.mediaId, there.queueId)
+            }
+            val list = (known + next.filter { n -> known.none { SongLog.same(it, n.title, n.artist) } })
+                .filter { song == null || !SongLog.same(it, song.title, song.artist) }
+            ui.post { if (music.on) own.playing(song, list) }
+        }
+    }
+
     // ---- widgets on the pages ----
 
     private var lifted: WidgetLayer.Item? = null
@@ -2051,9 +2150,16 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
 
         override fun menu(item: WidgetLayer.Item) {
             layer.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            val name = widgets.about(item.id)?.loadLabel(packageManager)?.trim().orEmpty().ifEmpty { "Widget" }
+            val name = widgets.name(item.id)
             val choices = ArrayList<Choice>()
             if (widgets.canRetry(item.id)) choices.add(Choice("Try again", "rotate") { retryWidget(item.id) })
+            if (widgets.canDress(item.id)) {
+                val dressed = widgets.isDressed(item.id)
+                choices.add(Choice(if (dressed) "Its own look" else "Droplet's look", "palette") {
+                    widgets.dress(item.id, !dressed)
+                    rebuildWidget(item.id)
+                })
+            }
             choices.add(Choice("Change size", "resize") {
                 layer.stretch(item)
                 say("Pull a dot to change the size. Tap outside when you are done.")
@@ -2165,13 +2271,13 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     /** Lets you pick a widget and puts it where it fits, on this page if possible. */
     private fun addWidget() = widgets.choose { id ->
         val theme = current?.stage?.theme
-        val info = widgets.about(id)
+        val least = widgets.least(id)
         val by = scales()
-        if (theme == null || info == null || by == null) {
+        if (theme == null || least == null || by == null) {
             widgets.delete(id)
             return@choose
         }
-        val (w, h) = widgets.least(info)
+        val (w, h) = least
         val here = board(theme, pager.aim)
         val (wide, tall) = here.size(w / by.first, h / by.second)
         for (page in pagesFromHere()) {
@@ -2243,6 +2349,10 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         if (pageCount < Pager.MOST) choices.add(Choice("Add a page", "pages") { addPage() })
         if (here > 0) choices.add(Choice("Remove this page", "trash") { removePage(here) })
         if (hasLoose(here)) choices.add(Choice("Line up this page", "app") { lineUp(here) })
+        if (here == 0 && text.textsMoved) choices.add(Choice("Put the clock back", "clock") {
+            text.resetTexts()
+            frontsSoon()
+        })
         choices.add(Choice("Wallpaper", "gallery") { wallpaperPage() })
         choices.add(Choice("Change theme", "palette") { themePage() })
         choices.add(Choice("Droplet settings", "settings") { settingsPage() })
@@ -2656,6 +2766,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             batteryLevel = percent
             this@HomeActivity.charging = charging
             phoneChanged()
+            own.battery(percent, charging)
             text.battery = if (charging) "Charging, $percent%" else "Battery $percent%"
             frontsSoon()
         }
@@ -2758,7 +2869,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     }
 
     companion object {
-        private const val VERSION = "Droplet 0.11.0"
+        private const val VERSION = "Droplet 0.12.0"
         private const val COLUMNS = 4
 
         /** Tells the answer with a picture from the answers for widgets. */

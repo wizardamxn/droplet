@@ -19,9 +19,10 @@ import android.view.View
 import android.view.ViewOutlineProvider
 import java.util.concurrent.ConcurrentHashMap
 
-/** Finds, adds and shows widgets of your other apps, for the widget page and the home pages alike. */
+/** Finds, adds and shows widgets of your other apps and Droplet's own, for the widget page and the home pages alike. */
 class Widgets(
-    private val activity: Activity, private val ui: Handler, private val crashes: Crashes, private val work: (() -> Unit) -> Unit
+    private val activity: Activity, private val ui: Handler, private val crashes: Crashes, private val own: OwnWidgets,
+    private val work: (() -> Unit) -> Unit
 ) {
 
     private val unit = activity.resources.displayMetrics.density
@@ -43,6 +44,7 @@ class Widgets(
 
     fun style(art: GlassArt) {
         this.art = art
+        own.art = art
     }
 
     fun startListening() = try {
@@ -57,11 +59,17 @@ class Widgets(
         // The same.
     }
 
-    /** Null if the app of this widget is gone. */
-    fun about(id: Int): AppWidgetProviderInfo? = manager.getAppWidgetInfo(id)
+    private fun about(id: Int): AppWidgetProviderInfo? = if (id < 0) null else manager.getAppWidgetInfo(id)
 
-    /** The smallest size its app asks for, in dp. */
-    fun least(info: AppWidgetProviderInfo): Pair<Float, Float> = info.minWidth / unit to info.minHeight / unit
+    /** False if the app of this widget is gone. */
+    fun exists(id: Int) = own.kind(id) != null || about(id) != null
+
+    fun name(id: Int): String =
+        own.kind(id)?.title ?: about(id)?.loadLabel(activity.packageManager)?.trim().orEmpty().ifEmpty { "Widget" }
+
+    /** The smallest size it asks for, in dp. Null if its app is gone. */
+    fun least(id: Int): Pair<Float, Float>? =
+        own.kind(id)?.let { it.wide to it.tall } ?: about(id)?.let { it.minWidth / unit to it.minHeight / unit }
 
     // ---- widgets that do not work ----
 
@@ -79,6 +87,7 @@ class Widgets(
 
     /** Why a widget is not shown, or null if nothing is wrong with it. */
     fun problem(id: Int): String? = when {
+        own.kind(id) != null -> null
         about(id) == null -> "Its app is gone."
         crashes.suspects.isOff(id) -> "It stopped Droplet, so it is turned off."
         id in broken -> "It has an error of its own."
@@ -98,8 +107,20 @@ class Widgets(
         calm.clear()
     }
 
-    /** The widget itself, with round corners. Null if it does not open, and then [problem] tells why. */
-    fun view(id: Int, info: AppWidgetProviderInfo): AppWidgetHostView? = if (problem(id) != null) null else try {
+    /** The widget itself. Null if it does not open, and then [problem] tells why. */
+    fun view(id: Int): View? = own.kind(id)?.let { own.view(it) } ?: about(id)?.let { view(id, it) }?.let {
+        if (it is SafeWidget && canDress(id) && isDressed(id)) DressedWidget(activity, it, own) else it
+    }
+
+    private val saved = activity.getSharedPreferences("widgets", Context.MODE_PRIVATE)
+
+    /** Whether Droplet can draw this widget in the look of the theme. */
+    fun canDress(id: Int) = about(id)?.provider?.packageName == DressedWidget.PLAYER
+    fun isDressed(id: Int) = !saved.getBoolean("plain $id", false)
+    fun dress(id: Int, on: Boolean) = saved.edit().apply { if (on) remove("plain $id") else putBoolean("plain $id", true) }.apply()
+
+    /** A widget of another app, with round corners. */
+    private fun view(id: Int, info: AppWidgetProviderInfo): AppWidgetHostView? = if (problem(id) != null) null else try {
         // If this stops everything, the next start knows which widget it was.
         crashes.suspects.begin(id)
         calm.add(id)
@@ -118,15 +139,17 @@ class Widgets(
         null
     }
 
-    fun tellSize(view: AppWidgetHostView, wide: Int, tall: Int) = try {
+    fun tellSize(view: View, wide: Int, tall: Int) = try {
         @Suppress("DEPRECATION")
-        view.updateAppWidgetSize(null, wide, tall, wide, tall)
+        ((view as? DressedWidget)?.source ?: view as? AppWidgetHostView)?.updateAppWidgetSize(null, wide, tall, wide, tall)
     } catch (e: RuntimeException) {
         // It is drawn at the right size anyway.
     }
 
     fun delete(id: Int) {
+        if (id < 0) return
         host.deleteAppWidgetId(id)
+        dress(id, true)
         broken.remove(id)
         crashes.suspects.forget(id)
     }
@@ -141,7 +164,7 @@ class Widgets(
         taker = take
         val turn = ++choosing
         val wait = MessageBlock(art, "One moment", "Reading the widgets on your phone.", emptyList())
-        onPick(listOf(HeaderBlock(art, "Add a widget") { onPick(null, false) }, wait), true)
+        onPick(listOf(HeaderBlock(art, "Add a widget") { onPick(null, false) }, ours(art), wait), true)
         work {
             val all = find()
             ui.post { if (turn == choosing) list(all) }
@@ -156,6 +179,15 @@ class Widgets(
             }
         }
     }
+
+    /** Droplet's own widgets come first. They are ready at once. */
+    private fun ours(art: GlassArt) = RowsBlock(art, listOf(Row("Droplet")) + OwnWidgets.Kind.entries.map { kind ->
+        Row(kind.title, kind.cells, kind.glyph) {
+            choosing++
+            onPick(null, false)
+            taker(own.make(kind))
+        }
+    }, 0)
 
     private fun find(): List<Found> {
         val packages = activity.packageManager
@@ -203,6 +235,7 @@ class Widgets(
         val art = art ?: return
         val blocks = ArrayList<Block>()
         blocks.add(HeaderBlock(art, "Add a widget") { onPick(null, false) })
+        blocks.add(ours(art))
         for ((i, group) in all.groupBy { it.info.provider.packageName }.values.withIndex()) {
             val rows = arrayListOf(Row(group[0].app, icon = { group[0].icon }))
             for (f in group) {
@@ -213,9 +246,9 @@ class Widgets(
                     add(f.info)
                 })
             }
-            blocks.add(RowsBlock(art, rows, i))
+            blocks.add(RowsBlock(art, rows, i + 1))
         }
-        if (all.isEmpty()) blocks.add(MessageBlock(art, "No widgets found", "None of your apps has a widget.", emptyList()))
+        if (all.isEmpty()) blocks.add(MessageBlock(art, "No other widgets found", "None of your apps has a widget.", emptyList()))
         blocks.add(SpaceBlock(20f))
         // Stop reading pictures once nobody is looking.
         if (!onPick(blocks, false)) choosing++

@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.media.session.MediaSession
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -59,6 +60,11 @@ class NoteService : NotificationListenerService() {
         } catch (e: RuntimeException) {
             // The connection was cut a moment ago.
             return
+        }
+        for (sbn in all) {
+            @Suppress("DEPRECATION")
+            val player = sbn.notification.extras.getParcelable<MediaSession.Token>(Notification.EXTRA_MEDIA_SESSION) ?: continue
+            SongLog.hear(this, player)
         }
         val order = currentRanking?.orderedKeys?.withIndex()?.associate { it.value to it.index } ?: emptyMap()
         val groups = all.filter { !isSummary(it) }.map { it.packageName + it.groupKey }.toSet()

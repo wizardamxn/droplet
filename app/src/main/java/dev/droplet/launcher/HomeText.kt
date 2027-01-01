@@ -12,6 +12,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -80,6 +81,108 @@ class HomeText(context: Context) : View(context) {
 
     private var art: GlassArt? = null
 
+    // ---- moving the clock and the other texts ----
+
+    /** Keeps where texts were moved to. A name belongs to one text of one theme. */
+    interface Spots {
+        fun get(name: String): String?
+        fun put(name: String, value: String?)
+    }
+
+    var spots: Spots? = null
+
+    /** How far each text was moved, as shares of the screen's width and height. */
+    private var shifts: List<FloatArray> = emptyList()
+    private var held = -1
+    private var heldFrom = FloatArray(2)
+    private var fingerX = 0f
+    private var fingerY = 0f
+
+    private fun nameOf(i: Int): String {
+        val kind = texts[i].first.kind
+        return "${theme?.id} $kind ${texts.take(i).count { it.first.kind == kind }}"
+    }
+
+    private fun readShift(i: Int): FloatArray {
+        val n = spots?.get(nameOf(i))?.split(' ')?.mapNotNull { it.toFloatOrNull() }?.filter { it in -1f..1f }
+        return if (n?.size == 2) floatArrayOf(n[0], n[1]) else FloatArray(2)
+    }
+
+    private fun textX(i: Int) = (texts[i].first.x / theme!!.home.width + shifts[i][0]) * width / unit
+    private fun textY(i: Int) = (texts[i].first.y / theme!!.home.height + shifts[i][1]) * height / unit
+
+    /** The room that a text takes, in dp. */
+    private fun around(i: Int): RectF {
+        val (spec, paint) = texts[i]
+        val home = theme!!.home
+        paint.textSize = spec.size * minOf(width / unit / home.width, height / unit / home.height) * unit
+        val w = paint.measureText(words(spec, Date())) / unit
+        val size = paint.textSize / unit
+        val x = textX(i)
+        val left = when (spec.align) { "center" -> x - w / 2f; "right" -> x - w; else -> x }
+        return RectF(left, textY(i) - size * 0.76f, left + w, textY(i) + size * 0.10f)
+    }
+
+    /** The number of the text at a point in dp, or -1. Only the first page has texts. */
+    fun textAt(x: Float, y: Float): Int {
+        if (page != 0 || moving || theme == null || width == 0) return -1
+        // A small line next to the large clock is meant when it is hit, so the smallest one counts.
+        return texts.indices.filter { i ->
+            val r = around(i)
+            val more = ((34f - r.height()) / 2f).coerceAtLeast(2f)
+            x >= r.left - 8f && x <= r.right + 8f && y >= r.top - more && y <= r.bottom + more
+        }.minByOrNull { texts[it].first.size } ?: -1
+    }
+
+    fun grabText(i: Int, x: Float, y: Float) {
+        if (i !in shifts.indices) return
+        held = i
+        heldFrom = shifts[i].clone()
+        fingerX = x
+        fingerY = y
+    }
+
+    fun dragText(x: Float, y: Float) {
+        val i = held.takeIf { it in shifts.indices } ?: return
+        val home = theme!!.home
+        val w = width / unit
+        val h = height / unit
+        val s = shifts[i]
+        s[0] = heldFrom[0] + (x - fingerX) / w
+        s[1] = heldFrom[1] + (y - fingerY) / h
+        val r = around(i)
+        // It snaps to the middle of the screen, and it stays on the screen and above the dock.
+        val off = w / 2f - r.centerX()
+        if (abs(off) < 7f) s[0] += off / w
+        else if (r.width() < w - 2 * EDGE) {
+            if (r.left < EDGE) s[0] += (EDGE - r.left) / w
+            if (r.right > w - EDGE) s[0] -= (r.right - w + EDGE) / w
+        }
+        val floor = minOf(home.split / home.height * h, h) - 6f
+        if (r.top < TOP) s[1] += (TOP - r.top) / h else if (r.bottom > floor) s[1] -= (r.bottom - floor) / h
+        invalidate()
+    }
+
+    /** The finger is gone. Without [keep] the text goes back to where it was. */
+    fun letTextGo(keep: Boolean) {
+        val i = held.takeIf { it in shifts.indices }
+        held = -1
+        if (i == null) return
+        if (keep) spots?.put(nameOf(i), "${shifts[i][0]} ${shifts[i][1]}") else heldFrom.copyInto(shifts[i])
+        invalidate()
+    }
+
+    val textsMoved: Boolean get() = shifts.any { it[0] != 0f || it[1] != 0f }
+
+    /** Puts all texts back to where the theme has them. */
+    fun resetTexts() {
+        for (i in shifts.indices) {
+            shifts[i].fill(0f)
+            spots?.put(nameOf(i), null)
+        }
+        invalidate()
+    }
+
     fun show(stage: Stage, fonts: Fonts, art: GlassArt) {
         this.art = art
         rings = emptyList()
@@ -99,6 +202,8 @@ class HomeText(context: Context) : View(context) {
                 }
             }
         }
+        held = -1
+        shifts = texts.indices.map { readShift(it) }
         label.color = t.textColor
         label.typeface = fonts.weight(600)
         label.textAlign = Paint.Align.CENTER
@@ -204,10 +309,11 @@ class HomeText(context: Context) : View(context) {
         val sy = h / t.home.height
         if (number == 0) {
             val now = Date()
-            for ((spec, paint) in texts) {
+            for ((i, text) in texts.withIndex()) {
+                val (spec, paint) = text
                 paint.textSize = spec.size * minOf(sx, sy) * unit
-                if (spec.dots) lamps(canvas, words(spec, now), spec.x * sx * unit, spec.y * sy * unit, paint)
-                else canvas.drawText(words(spec, now), spec.x * sx * unit, spec.y * sy * unit, paint)
+                if (spec.dots) lamps(canvas, words(spec, now), textX(i) * unit, textY(i) * unit, paint)
+                else canvas.drawText(words(spec, now), textX(i) * unit, textY(i) * unit, paint)
             }
         } else if (number in empty && rings.isEmpty()) {
             label.textSize = 15f * unit
@@ -279,7 +385,9 @@ class HomeText(context: Context) : View(context) {
         val b = StringBuilder()
         if (number == 0) {
             val now = Date()
-            for ((spec, _) in texts) b.append(words(spec, now)).append('|')
+            for ((i, text) in texts.withIndex()) {
+                b.append(words(text.first, now)).append(' ').append(shifts[i][0]).append(' ').append(shifts[i][1]).append('|')
+            }
         }
         return b.append(badges.getOrNull(number)).append(hidden).append(number in empty).append(width).append(height).toString()
     }
@@ -303,6 +411,12 @@ class HomeText(context: Context) : View(context) {
         "date" -> SimpleDateFormat(spec.format, Locale.getDefault()).format(now)
         "battery" -> notice.ifEmpty { battery }
         else -> spec.format
+    }
+
+    private companion object {
+        /** How close a text may come to the side and to the top, in dp. */
+        const val EDGE = 10f
+        const val TOP = 34f
     }
 
     private fun shorten(text: String, room: Float): String {

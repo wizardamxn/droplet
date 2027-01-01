@@ -77,13 +77,12 @@ class WidgetPage(private val activity: Activity, private val widgets: Widgets) :
         head.page.show(listOf(HeaderBlock(art, "Widgets") { close() }))
         column.removeAllViews()
         for (item in items.toList()) {
-            val info = widgets.about(item.id)
-            if (info == null) {
+            if (!widgets.exists(item.id)) {
                 // Its app was removed.
                 drop(item)
                 continue
             }
-            val view = widgets.view(item.id, info)
+            val view = widgets.view(item.id)
             if (view != null) {
                 widgets.tellSize(view, (resources.displayMetrics.widthPixels / unit).toInt() - 40, item.height)
                 column.addView(view, LinearLayout.LayoutParams(MATCH_PARENT, px(item.height)).apply { bottomMargin = px(12) })
@@ -133,8 +132,8 @@ class WidgetPage(private val activity: Activity, private val widgets: Widgets) :
     }
 
     private fun add(id: Int) {
-        val info = widgets.about(id) ?: return
-        items.add(Item(id, widgets.least(info).second.toInt().coerceIn(100, 400)))
+        val least = widgets.least(id) ?: return
+        items.add(Item(id, least.second.toInt().coerceIn(100, 400)))
         save()
         fill()
         reveal()
