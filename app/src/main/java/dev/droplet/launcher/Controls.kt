@@ -23,6 +23,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.nfc.NfcAdapter
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.PowerManager
@@ -43,7 +44,7 @@ import kotlin.math.roundToInt
  *
  * Wi-Fi and Bluetooth switch directly because this app targets Android 9: newer Android versions still allow that
  * for apps made for it. Location and battery saver need WRITE_SECURE_SETTINGS, which only a computer can grant.
- * Mobile data, airplane mode, dark mode and NFC belong to Android alone, so only [SwitchHelper] can switch them.
+ * Mobile data, airplane mode, dark mode, NFC and the hotspot belong to Android alone, so only [SwitchHelper] can switch them.
  * It also takes over Wi-Fi and Bluetooth on phones that refuse those.
  */
 @Suppress("DEPRECATION")
@@ -57,7 +58,7 @@ class Controls(
 
     /** What a press led to. */
     enum class Answer {
-        DONE, ALLOW_WRITING, ALLOW_QUIET, NEEDS_COMPUTER, NEEDS_HELPER, REFUSED, NO_TORCH, CAMERA_BUSY, DO_NOT_DISTURB, OPEN_APP
+        DONE, ALLOW_WRITING, ALLOW_QUIET, NEEDS_COMPUTER, NEEDS_HELPER, REFUSED, NO_TORCH, CAMERA_BUSY, DO_NOT_DISTURB, OPEN_APP, CHARGING
     }
 
     /** Why the phone turned a switch down, as far as an app can tell. */
@@ -109,6 +110,13 @@ class Controls(
     /** How often each slow switch was pressed, so only the last press is checked. */
     private val asked = HashMap<String, Int>()
     private var listening = false
+
+    /** When the helper was asked for a switch, for those it was asked for. */
+    private val handed = HashMap<String, Long>()
+
+    /** True if the last switch that did not follow had been given to a helper that is not there any more. */
+    var helperGone = false
+        private set
 
     private val torch = object : CameraManager.TorchCallback() {
         override fun onTorchModeChanged(id: String, enabled: Boolean) {
@@ -224,18 +232,20 @@ class Controls(
     // ---- switching ----
 
     fun press(id: String): Answer {
+        handed.remove(id)
         val on = !(wishes[id]?.takeIf { SystemClock.elapsedRealtime() < it.until }?.on ?: isOn(id))
         val answer = when (id) {
             "wifi" -> directly(id, on) { wifi != null && wifi.setWifiEnabled(on) }
             "bluetooth" -> directly(id, on) { bluetooth != null && if (on) bluetooth.enable() else bluetooth.disable() }
-            "data", "airplane", "dark", "nfc" -> throughHelper(id, on)
+            in HELPED -> throughHelper(id, on)
             "location" -> secretly {
                 Settings.Secure.putInt(
                     activity.contentResolver, Settings.Secure.LOCATION_MODE,
                     if (on) Settings.Secure.LOCATION_MODE_HIGH_ACCURACY else Settings.Secure.LOCATION_MODE_OFF
                 )
             }
-            "saver" -> secretly { Settings.Global.putInt(activity.contentResolver, "low_power", if (on) 1 else 0) }
+            // Android refuses this while charging, but would remember the wish.
+            "saver" -> if (on && charging()) Answer.CHARGING else secretly { Settings.Global.putInt(activity.contentResolver, "low_power", if (on) 1 else 0) }
             "torch" -> switchTorch()
             "sound" -> switchSound()
             "dnd" -> switchQuiet(on)
@@ -258,22 +268,33 @@ class Controls(
             }
         }
         if (answer == Answer.DONE && id in SLOW) {
+            // Airplane mode switches the radios itself, so an earlier wish for one of them no longer counts.
+            if (id == "airplane") for (radio in RADIOS) {
+                wishes.remove(radio)
+                asked[radio] = (asked[radio] ?: 0) + 1
+            }
             val turn = (asked[id] ?: 0) + 1
             asked[id] = turn
-            wishes[id] = Wish(on, SystemClock.elapsedRealtime() + PATIENCE)
+            wishes[id] = Wish(on, SystemClock.elapsedRealtime() + patience(id))
             ui.postDelayed({
                 // If the phone did not follow in time, show how it really is.
                 changed()
                 val last = asked[id]
                 if (last == turn && listening && isOn(id) != on) {
-                    SwitchHelper.lost()
+                    helperGone = handed[id]?.let { SwitchHelper.missing(it) } ?: false
                     ignored(id)
                 }
-            }, PATIENCE + 50)
+            }, patience(id) + 50)
         }
         changed()
         return answer
     }
+
+    /** A hotspot takes longer to start than the others. */
+    private fun patience(id: String) = if (id == "hotspot") 2 * PATIENCE else PATIENCE
+
+    private fun charging() = (activity.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        ?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
 
     /** Switches as an app, or through the helper if the phone does not let apps do it. */
     private fun directly(id: String, on: Boolean, job: () -> Boolean): Answer {
@@ -283,7 +304,7 @@ class Controls(
 
     private fun throughHelper(id: String, on: Boolean): Answer {
         if (!SwitchHelper.canDo(id)) return Answer.NEEDS_HELPER
-        SwitchHelper.ask("$id-${if (on) "on" else "off"}")
+        handed[id] = SwitchHelper.ask("$id-${if (on) "on" else "off"}")
         return Answer.DONE
     }
 
@@ -458,7 +479,12 @@ class Controls(
     companion object {
         private const val PATIENCE = 6000L
         private const val LONG = 30 * 60_000
-        private val SLOW = setOf("wifi", "data", "bluetooth", "airplane", "dark", "nfc", "location", "saver")
+        private val SLOW = setOf("wifi", "data", "bluetooth", "airplane", "dark", "nfc", "location", "saver", "hotspot")
+
+        /** Only the helper can switch these. */
+        val HELPED = setOf("data", "airplane", "dark", "nfc", "hotspot")
+
+        private val RADIOS = setOf("wifi", "bluetooth", "data", "nfc", "hotspot")
         val NAMES = mapOf(
             "wifi" to "Wi-Fi", "data" to "Mobile data", "bluetooth" to "Bluetooth", "airplane" to "Airplane", "torch" to "Torch",
             "sound" to "Sound", "dnd" to "Quiet", "rotate" to "Rotate", "dark" to "Dark", "saver" to "Saver",

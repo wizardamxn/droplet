@@ -38,7 +38,7 @@ Some switches need this computer once, and some need it again after every restar
 | Switch | Needs the setup |
 | --- | --- |
 | Location, battery saver | Once |
-| Mobile data, airplane mode, dark mode, NFC | After every restart |
+| Mobile data, airplane mode, hotspot, dark mode, NFC | After every restart |
 | Wi-Fi, Bluetooth | After every restart, and only if your phone stops apps from switching them |
 | All others | Never |
 
@@ -49,8 +49,8 @@ Without it, these buttons open the phone's own page.
 - **Mac, Linux or a terminal:** open a terminal in this folder and run `node droplet.mjs switches`.
 
 The setup gives Droplet the permission `WRITE_SECURE_SETTINGS`, which stays, and starts a small helper on the phone,
-`phone/switch-helper.sh`. The helper only knows how to turn these six things on and off: Wi-Fi, Bluetooth, mobile data,
-airplane mode, dark mode and NFC. It ends when the phone restarts.
+`phone/switch-helper.sh`. The helper only knows how to turn these seven things on and off: Wi-Fi, Bluetooth, mobile data,
+airplane mode, hotspot, dark mode and NFC. It ends when the phone restarts.
 
 `node droplet.mjs switches off` undoes everything. `node droplet.mjs switches report` shows what the phone says.
 
@@ -100,10 +100,10 @@ A new drawing looks like this:
 
 | Setting | Meaning |
 | --- | --- |
-| `title` | The words at the top |
+| `title` | The words above the notifications |
 | `items` | What to show, in order: controls, brightness, volume, music, notifications |
 | `controls` | Which buttons come first, in order. All others follow behind "more" |
-| `columns` | Buttons in one row, 3 to 6. Leave it out for 5. The first two rows are always visible |
+| `columns` | Buttons in one row, 3 to 6. Leave it out for 5. The first eight buttons have a place in the tiles at the top, the others open below in these rows |
 | `onColor` | Colour of switches that are on, and of the sliders. Leave it out for white |
 | `corners` | Corner sizes for the cards, used in turn. Each has 8 numbers from 0 to 60: across and down for top left, top right, bottom right and bottom left |
 

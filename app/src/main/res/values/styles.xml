@@ -5,4 +5,19 @@
         <item name="android:windowBackground">@color/night</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
+
+    <!-- The home screen decides how it looks when you come back to it. Apps that open get their movement in HomeActivity. -->
+    <style name="HomeTheme" parent="AppTheme">
+        <item name="android:windowAnimationStyle">@style/HomeMoves</item>
+    </style>
+    <style name="HomeMoves" parent="@android:style/Animation.Activity">
+        <item name="android:taskToFrontEnterAnimation">@anim/home_enter</item>
+        <item name="android:taskToFrontExitAnimation">@anim/app_exit</item>
+        <item name="android:taskOpenEnterAnimation">@anim/home_enter</item>
+        <item name="android:taskOpenExitAnimation">@anim/app_exit</item>
+        <item name="android:taskCloseEnterAnimation">@anim/home_enter</item>
+        <item name="android:taskCloseExitAnimation">@anim/app_exit</item>
+        <item name="android:taskToBackEnterAnimation">@anim/home_enter</item>
+        <item name="android:taskToBackExitAnimation">@anim/app_exit</item>
+    </style>
 </resources>

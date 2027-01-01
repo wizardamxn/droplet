@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The home screen settles back into its place and lets the app shine through at first. It is never smaller than the screen. -->
+<set xmlns:android="http://schemas.android.com/apk/res/android">
+    <alpha android:duration="240" android:fromAlpha="0" android:interpolator="@android:interpolator/linear" android:startOffset="30" android:toAlpha="1" />
+    <scale android:duration="420" android:fromXScale="1.07" android:fromYScale="1.07" android:interpolator="@android:interpolator/decelerate_quint" android:pivotX="50%" android:pivotY="50%" android:toXScale="1" android:toYScale="1" />
+</set>

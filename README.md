@@ -31,7 +31,7 @@ Android lets only apps made for Android 9 or older switch Wi-Fi, so `targetSdk` 
 Google Play accepts only much newer numbers. With a newer one the app still works, but those two switches no longer
 switch: Droplet then offers the phone's own page.
 
-No app may switch mobile data, airplane mode, dark mode or NFC. For these, a computer starts a small helper on the phone
+No app may switch mobile data, airplane mode, the hotspot, dark mode or NFC. For these, a computer starts a small helper on the phone
 over USB. It lasts until the phone restarts. [How to set it up](kit/README.md#switches)
 
 ## Lock page
@@ -92,6 +92,7 @@ Everything is in `app/src/main`.
 | `Places.kt` | Remembers folders, widgets and moved icons |
 | `Page.kt`, `PageView.kt` | Scrolling pages with their own touch handling |
 | `Blocks.kt`, `GlassArt.kt` | Everything drawn on those pages |
+| `Deck.kt` | The tiles at the top of the notification centre: switches, music, and levels that fill like a glass |
 | `LiveGlass.kt` | The glass of those pages, on Android 13 and newer |
 | `LockActivity.kt`, `LockPage.kt`, `LockBlocks.kt` | The page over the lock screen |
 | `LockWatch.kt`, `LockLook.kt` | Open that page when the screen goes dark, and keep everything it needs ready |
@@ -102,6 +103,7 @@ Everything is in `app/src/main`.
 | `Whisper.kt` | Short messages with Undo |
 | `StatusLine.kt`, `PhoneSignal.kt`, `PhoneLink.kt`, `NetworkKind.kt` | Droplet's own status bar |
 | `SwitchHelper.kt` | Passes requests to the helper that a computer started |
+| `HotspotTool.kt` | Started by that helper, not by the app: turns the hotspot on or off |
 | `Drawer.kt`, `Shelf.kt` | All apps, with search, and their rows of droplets |
 | `Widgets.kt`, `WidgetPage.kt` | Adding widgets from other apps, and the page for them |
 | `NoteService.kt`, `MusicWatch.kt`, `Controls.kt` | Notifications, playback, switches and sliders |

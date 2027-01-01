@@ -18,7 +18,7 @@ uniform float4 uDown;
 uniform float4 uTint;      // the colour in the glass, and how much of it
 uniform float4 uKind;      // 0 a card, 1 a droplet, 2 the page itself, 3 writing. How much wallpaper, how solid, how glossy
 uniform float4 uMore;      // the view inside leans by xy, how dark its shadow is, and 1 if it holds a liquid
-uniform float4 uFill;      // the liquid: where it ends, how it leans, how much its end bulges
+uniform float4 uFill;      // the liquid: where it ends, how it leans, how much its end bulges, and 1 if it stands upright
 uniform float4 uInk;       // colour of the liquid
 
 float curve(float t) {
@@ -150,9 +150,10 @@ half4 main(float2 p) {
     tint.a *= mix(0.40 + 0.34 * smoothstep(0.70, 0.90, tint.a), 1.0, half(t));
     half glow = 0.0;
     if (uMore.w > 0.5) {
-        // A liquid that fills it from the left. Its end is round, and leans while it moves.
-        float v = (p.y - uBox.y) / uBox.w;
-        float end = p.x - uFill.x - uFill.y * v - uFill.z * (0.5 - v * v);
+        // A liquid that fills it from the left, or from the bottom. Its end is round, and leans while it moves.
+        bool up = uFill.w > 0.5;
+        float v = up ? (p.x - uBox.x) / uBox.z : (p.y - uBox.y) / uBox.w;
+        float end = (up ? uFill.x - p.y : p.x - uFill.x) - uFill.y * v - uFill.z * (0.5 - v * v);
         half wet = half(clamp(0.5 - end * uPlace.w, 0.0, 1.0));
         half4 ink = half4(uInk);
         ink.a *= mix(0.74, 1.0, half(t)) * half(1.0 - 0.16 * smoothstep(-26.0, 0.0, end));

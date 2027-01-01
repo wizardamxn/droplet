@@ -59,7 +59,7 @@ class Pull {
     var opening = false
         private set
 
-    private val travel = Spring(320f, 0.86f)
+    private val travel = Spring(230f, 0.86f)
     private val wobble = Spring(300f, 0.30f)
     private var base = 0f
     private var before = 0f

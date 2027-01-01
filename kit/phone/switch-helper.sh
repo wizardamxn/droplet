@@ -6,13 +6,18 @@
 #   report  show what the phone says about Wi-Fi and Droplet
 #   run     the helper itself: waits for Droplet and switches Wi-Fi, mobile data and the like when asked
 #
-# The helper knows how to turn six things on and off and nothing else. It ends when the phone restarts.
+# The helper knows how to turn seven things on and off and nothing else. It ends when the phone restarts.
 
 APP=dev.droplet.launcher
 DOOR=content://$APP.switches
 HERE=${DROPLET_HERE:-/data/local/tmp}
 SELF=$HERE/droplet-switches.sh
 NOTE=$HERE/droplet-switches.pid
+
+# No command of Android switches the hotspot as it is set up, so a small part of Droplet itself does it, started from here.
+hotspot() {
+  CLASSPATH=$(pm path $APP | sed -n 's/^package://p' | head -n 1) app_process /system/bin $APP.HotspotTool "$1" 2>&1
+}
 
 run() {
   echo $$ > "$NOTE"
@@ -22,7 +27,7 @@ run() {
   done 2>/dev/null
   missed=0
   while [ $missed -lt 24 ]; do
-    answer=$(content call --uri $DOOR --method next --arg 2 2>/dev/null)
+    answer=$(content call --uri $DOOR --method next --arg 3 2>/dev/null)
     case "$answer" in
       *wish=wifi-on*) svc wifi enable ;;
       *wish=wifi-off*) svc wifi disable ;;
@@ -36,6 +41,8 @@ run() {
       *wish=dark-off*) cmd uimode night no ;;
       *wish=nfc-on*) svc nfc enable ;;
       *wish=nfc-off*) svc nfc disable ;;
+      *wish=hotspot-on*) hotspot on ;;
+      *wish=hotspot-off*) hotspot off ;;
       *wish=none*) ;;
       *)
         # Droplet is being updated, or was removed.
@@ -107,7 +114,7 @@ setup() {
     case "$(content call --uri $DOOR --method state 2>/dev/null)" in
       *helper=ready*)
         try_wifi
-        echo "OK       The helper is running, for Wi-Fi, Bluetooth, mobile data, airplane mode, dark mode and NFC. After a restart of the phone, run this again."
+        echo "OK       The helper is running, for Wi-Fi, Bluetooth, mobile data, airplane mode, hotspot, dark mode and NFC. After a restart of the phone, run this again."
         exit 0
         ;;
     esac
@@ -132,6 +139,7 @@ report() {
   echo "Airplane mode: $(settings get global airplane_mode_on)"
   echo "Wi-Fi setting: $(settings get global wifi_on)"
   echo "Wi-Fi rule:    $(appops get $APP CHANGE_WIFI_STATE 2>&1 | head -n 1)"
+  echo "Hotspot tool:  $(hotspot check | head -n 1)"
   echo "Helper:        $(content call --uri $DOOR --method state 2>&1 | head -n 1)"
   echo "Last Wi-Fi switching messages:"
   logcat -d -t 20000 2>/dev/null | grep -i 'setWifiEnabled' | tail -n 8

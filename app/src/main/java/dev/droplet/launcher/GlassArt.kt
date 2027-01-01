@@ -360,6 +360,33 @@ class GlassArt(val theme: Theme, private val density: Float, private val face: (
         glyph(c, glyph, middle, (top + bottom) / 2f, 24f, if (on == null && edge > middle + 6f) inkColor else textColor)
     }
 
+    /** An upright tile with the corners of a card that fills from the bottom. [lean] is how far the liquid in it sways. */
+    fun column(c: Canvas, left: Float, top: Float, right: Float, bottom: Float, value: Float, glyph: String, lean: Float, kind: Int) {
+        val on = theme.panel.onColor
+        val corners = theme.panel.corners[kind % theme.panel.corners.size]
+        val level = bottom - (bottom - top) * value.coerceIn(0f, 1f)
+        val glass = live(c)
+        if (glass != null) {
+            glass.column(c, left, top, right, bottom, corners, level, lean, on ?: Color.WHITE, if (on != null) 0.86f else 0.88f)
+        } else {
+            box.set(left, top, right, bottom)
+            shape.reset()
+            shape.addRoundRect(box, corners, Path.Direction.CW)
+            fill.color = white(0.15f)
+            c.drawPath(shape, fill)
+            c.save()
+            c.clipPath(shape)
+            fill.color = if (on != null) alpha(on, 0.85f) else white(0.88f)
+            c.drawRect(left, level, right, bottom, fill)
+            c.restore()
+            stroke.color = white(0.30f)
+            stroke.strokeWidth = 1f
+            c.drawPath(shape, stroke)
+        }
+        val y = bottom - 30f
+        glyph(c, glyph, (left + right) / 2f, y, 26f, if (on == null && level < y - 4f) inkColor else textColor)
+    }
+
     /** A button of its own. [light] is how white it is: 0.9 stands out, 0.2 is clear. */
     fun button(c: Canvas, left: Float, top: Float, right: Float, bottom: Float, light: Float) {
         live(c)?.let {

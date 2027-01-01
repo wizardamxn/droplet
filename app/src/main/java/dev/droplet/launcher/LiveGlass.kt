@@ -249,6 +249,20 @@ class LiveGlass(source: String) {
         c.drawRect(left - SHADOW, top - SHADOW, right + SHADOW, bottom + SHADOW, paint)
     }
 
+    /** An upright card with something coloured in it, from the bottom up to the height [level]. */
+    fun column(
+        c: Canvas, left: Float, top: Float, right: Float, bottom: Float, corners: FloatArray, level: Float, lean: Float, ink: Int, solid: Float
+    ) {
+        frame(left, top, right, bottom, corners)
+        colour(WHITE, 0.10f)
+        val edge = minOf(theme!!.glass.edge, (right - left) * 0.42f)
+        prepare(0f, 0f, 1f, 0.16f, 0.24f, edge / 26f, edge, 0.26f)
+        shader.setFloatUniform("uMore", light.lean[0], light.lean[1], 0.24f, 1f)
+        shader.setFloatUniform("uFill", level, lean, 7f, 1f)
+        shader.setFloatUniform("uInk", red(ink), green(ink), blue(ink), solid)
+        c.drawRect(left - SHADOW, top - SHADOW, right + SHADOW, bottom + SHADOW, paint)
+    }
+
     /** The page itself while it is pulled out, with an edge that bends the wallpaper. The canvas is in dp. */
     fun sheet(c: Canvas, side: Side, out: Float, bulge: Float, finger: Float, share: Float) {
         val clear = 1f - share * share * share

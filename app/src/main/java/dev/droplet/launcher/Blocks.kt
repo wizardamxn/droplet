@@ -35,18 +35,18 @@ class HeaderBlock(private val art: GlassArt, private val title: String, private 
 class Control(val id: String, val glyph: String, val label: String, val on: Boolean)
 
 /**
- * Round switches. They fill and wobble like drops when they change, so keep one block and [update] it.
- * Two rows show at first. The others open below them.
+ * Round switches with their names. They fill and wobble like drops when they change, so keep one block and [update] it.
+ * The [always] first ones show at once. The others open below them.
  */
 class ControlsBlock(
     private val art: GlassArt,
     private val columns: Int,
     private val press: (Control) -> Unit,
-    private val more: (Control) -> Unit
+    private val more: (Control) -> Unit,
+    private val always: Int = columns * 2
 ) : Block() {
     private var controls: List<Control> = emptyList()
-    private var level: List<Spring> = emptyList()
-    private var jelly: List<Spring> = emptyList()
+    private var drops: List<SwitchDrop> = emptyList()
     private val spread = Spring(300f, 0.82f)
     private var cell = 0f
     private var radius = 32f
@@ -54,21 +54,12 @@ class ControlsBlock(
     private var lit = -1
 
     fun update(now: List<Control>) {
-        val same = now.map { it.id } == controls.map { it.id }
-        if (!same) {
-            level = now.map { k -> Spring(260f, 1f).also { it.jump(if (k.on) 1f else 0f) } }
-            jelly = now.map { Spring(420f, 0.22f) }
-        } else {
-            for (i in now.indices) {
-                if (now[i].on == controls[i].on && now[i].glyph == controls[i].glyph) continue
-                level[i].goal = if (now[i].on) 1f else 0f
-                jelly[i].speed += 5.2f
-            }
-        }
+        if (now.map { it.id } == controls.map { it.id }) now.forEachIndexed { i, k -> drops[i].update(k) }
+        else drops = now.map { SwitchDrop(it) }
         controls = now
     }
 
-    private val first: Int get() = columns * 2
+    private val first: Int get() = always
     private val canGrow: Boolean get() = controls.size > first
     private fun rows(count: Int) = (count + columns - 1) / columns
 
@@ -88,39 +79,22 @@ class ControlsBlock(
 
     override fun advance(ms: Float): Boolean {
         var busy = spread.advance(ms, 0.004f)
-        for (i in controls.indices) {
-            jelly[i].goal = if (i == lit) 0.45f else 0f
-            if (level[i].advance(ms, 0.004f)) busy = true
-            if (jelly[i].advance(ms, 0.004f)) busy = true
-        }
+        for ((i, d) in drops.withIndex()) if (d.advance(ms, i == lit)) busy = true
         return busy
     }
 
     override fun draw(c: Canvas, width: Float) {
-        val on = art.theme.panel.onColor
         c.save()
         // While the page folds, the lower rows disappear behind the button instead of under it.
-        if (canGrow && spread.value < 1f) c.clipRect(-20f, -40f, width + 20f, tall - FOOT)
+        if (canGrow && spread.value < 1f) c.clipRect(-20f, if (first == 0) 0f else -40f, width + 20f, tall - FOOT)
         for ((i, k) in controls.withIndex()) {
             // The rows that open come out one after the other.
-            val late = if (i < first) 0f else (i / columns - 2) * 0.13f
+            val late = if (i < first) 0f else (i - first) / columns * 0.13f
             val seen = if (i < first) 1f else ((spread.value - late) / (1f - late)).coerceIn(0f, 1f)
             if (seen <= 0f) continue
             val x = cell * (i % columns + 0.5f)
             val y = i / columns * row + radius + 2f
-            val full = level[i].value.coerceIn(0f, 1f)
-            val wobble = jelly[i].value
-            val size = 0.55f + 0.45f * seen
-            c.save()
-            c.scale(size * (1f + 0.17f * wobble), size * (1f - 0.12f * wobble), x, y)
-            if (full < 1f) art.droplet(c, x, y, radius, i * 2 + 1, WHITE, 0.14f, seen)
-            if (full > 0f) {
-                if (on != null) art.droplet(c, x, y, radius, i * 2 + 1, rgb(on), 0.90f, full * seen)
-                else art.droplet(c, x, y, radius, i * 2 + 1, WHITE, 0.90f, full * seen)
-            }
-            val ink = if (on == null) GlassArt.mix(art.textColor, art.inkColor, full) else art.textColor
-            art.glyph(c, k.glyph, x, y, radius * 0.88f, GlassArt.alpha(ink, seen))
-            c.restore()
+            drops[i].draw(c, art, x, y, radius, i * 2 + 1, seen)
             art.text(
                 c, k.label, x, y + radius + 17f, if (columns > 4) 11f else 12f, 500, cell - 3f, CENTER,
                 GlassArt.alpha(art.textColor, seen)
@@ -128,13 +102,13 @@ class ControlsBlock(
         }
         c.restore()
         if (canGrow) {
-            val y = tall - FOOT / 2f + 3f
+            val y = tall - FOOT / 2f
             val wide = spread.goal > 0.5f
-            val words = if (wide) "Fewer" else "${controls.size - first} more"
-            val w = art.width(words, 12.5f, 600) + 52f
-            art.button(c, width / 2f - w / 2f, y - 14f, width / 2f + w / 2f, y + 14f, if (lit == FOOTER) 0.28f else 0.14f)
-            art.text(c, words, width / 2f - w / 2f + 16f, y + 4.4f, 12.5f, 600)
-            art.glyph(c, if (wide) "less" else "more", width / 2f + w / 2f - 19f, y, 16f, thick = 2.4f)
+            val words = if (wide) "Fewer buttons" else "${controls.size - first} more buttons"
+            val w = art.width(words, 13f, 500) + 22f
+            val ink = GlassArt.alpha(art.textColor, if (lit == FOOTER) 1f else 0.78f)
+            art.text(c, words, (width - w) / 2f, y + 4.5f, 13f, 500, color = ink)
+            art.glyph(c, if (wide) "less" else "more", (width + w) / 2f - 7f, y, 15f, ink, thick = 2.4f)
         }
     }
 
@@ -166,11 +140,8 @@ class ControlsBlock(
         return controls.getOrNull(i)?.takeIf { i < first || spread.goal > 0.5f }
     }
 
-    private fun rgb(color: Int) =
-        floatArrayOf((color shr 16 and 255) / 255f, (color shr 8 and 255) / 255f, (color and 255) / 255f)
-
     private companion object {
-        const val FOOT = 38f
+        const val FOOT = 30f
         const val FOOTER = -2
     }
 }
@@ -502,6 +473,9 @@ class TilesBlock(
     }
 
     private fun at(x: Float) = (x / cell).toInt().takeIf { x >= 0f && it < tiles.size }
+
+    /** Where the middle of a tile is on the page. */
+    fun middle(i: Int) = floatArrayOf(seenX + cell * (i + 0.5f), seenY + 36f)
 
     override fun touch(x: Float, y: Float) { lit = at(x) ?: -1 }
     override fun untouch() { lit = -1 }

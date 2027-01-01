@@ -126,7 +126,8 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     /** How often this screen can refresh, for each of its modes. */
     private var rates: List<Float> = emptyList()
     private var switches: ControlsBlock? = null
-    private val sliders = HashMap<String, SliderBlock>()
+    private val levels = HashMap<String, Level>()
+    private var deck: DeckBlock? = null
     private var batteryLevel = -1
     private var charging = false
     private var art: GlassArt? = null
@@ -687,7 +688,8 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
                     menu.style(a, ready.fonts)
                     whisper.style(a)
                     switches = null
-                    sliders.clear()
+                    levels.clear()
+                    deck = null
                     colorStatus()
                     showBackdrop()
                     ui.removeCallbacks(warmUp)
@@ -731,7 +733,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         val nothing = Canvas(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888))
         fillPanel(true)
         panel.page.draw(nothing)
-        drawer.prepare("") { open(it, null) }
+        drawer.prepare("") { open(it, drawer.tapped) }
         widgetPage.prepare()
     }
 
@@ -1043,11 +1045,14 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
 
     private fun open(app: AppEntry, from: Rect?) {
         try {
-            val options = from?.let {
-                ActivityOptions.makeClipRevealAnimation(surface, it.left, it.top, it.width(), it.height()).toBundle()
+            // It grows out of its droplet. Without one it comes up from the middle.
+            val options = if (from != null) {
+                ActivityOptions.makeClipRevealAnimation(surface, from.left, from.top, from.width(), from.height())
+            } else {
+                ActivityOptions.makeCustomAnimation(this, R.anim.app_enter, R.anim.home_stay)
             }
             getSystemService(LauncherApps::class.java)
-                .startMainActivity(app.component, Process.myUserHandle(), from, options)
+                .startMainActivity(app.component, Process.myUserHandle(), from, options.toBundle())
         } catch (e: RuntimeException) {
             // It was removed or switched off a moment ago.
             say("${app.label} could not be opened.")
@@ -1073,7 +1078,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         open(app, Rect(x - r, y - r, x + r, y + r))
     }
 
-    private fun openDrawer(withKeyboard: Boolean) = drawer.open("", withKeyboard) { open(it, null) }
+    private fun openDrawer(withKeyboard: Boolean) = drawer.open("", withKeyboard) { open(it, drawer.tapped) }
 
     private fun pickFor(d: Droplet) {
         val slot = d.icon.slot.app
@@ -1331,9 +1336,11 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
                 val name = drawing?.let { d -> theme.glyphs.entries.firstOrNull { it.value == d }?.key }
                 Tile(s.label, { s.picture as? Bitmap }, name, s.rgb, s.packages.sumOf { counts[it] ?: 0 })
             }
-            blocks.add(TilesBlock(art, tiles, COLUMNS, r * COLUMNS, { i ->
+            lateinit var line: TilesBlock
+            line = TilesBlock(art, tiles, COLUMNS, r * COLUMNS, { i ->
                 val app = row[i].second.app
-                if (app != null) open(app, null) else say("${row[i].second.label} has no app on this phone.")
+                val at = line.middle(i).let { folder.spot(it[0], it[1]) }
+                if (app != null) open(app, around(at[0], at[1], 28f, unit)) else say("${row[i].second.label} has no app on this phone.")
             }, { i, x, y ->
                 val (index, item) = row[i]
                 folderItemMenu(slot, index, item, tiles[i], folder.spot(x, y), r * COLUMNS + i)
@@ -1346,7 +1353,8 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
                     carry.float(load, fx, fy)
                     follow()
                 }, ::carryOn)
-            }))
+            })
+            blocks.add(line)
         }
         folder.page.onMiss = { folder.close() }
         folder.page.show(blocks, fromTop = true)
@@ -1420,29 +1428,45 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         val spec = art.theme.panel
         val allowed = NoteService.isAllowed(this)
         val blocks = ArrayList<Block>()
-        blocks.add(HeaderBlock(art, spec.title) { panel.close() })
+        var placed = false
         for (item in spec.items) {
             when (item) {
-                "controls" -> {
-                    // The same block stays, so its drops can fill and wobble.
-                    val block = switches
-                        ?: ControlsBlock(art, spec.columns, { pressControl(it) }, { controls.openPage(it.id) }).also { switches = it }
-                    block.update(controls.list(buttonOrder(spec)))
-                    blocks.add(block)
+                // All of these share one set of tiles, where the theme names the first of them.
+                "controls", "brightness", "volume", "music" -> if (!placed) {
+                    placed = true
+                    addDeck(art, spec, if (allowed) music.song() else null, blocks)
                 }
-                // These stay too, so what is in them can sway.
-                "brightness" -> blocks.add(sliders.getOrPut(item) {
-                    SliderBlock(art, "sun", controls.brightness) { if (controls.canWrite()) controls.brightness = it else askToWrite() }
-                }.also { it.update(controls.brightness) })
-                "volume" -> blocks.add(sliders.getOrPut(item) {
-                    SliderBlock(art, "volume", controls.volume) { controls.volume = it }
-                }.also { it.update(controls.volume) })
-                "music" -> if (allowed) music.song()?.let { song -> blocks.add(MusicBlock(art, song) { pressMusic(song, it) }) }
                 "notifications" -> if (allowed) addNotes(art, blocks) else blocks.add(askForNotes(art))
             }
         }
         blocks.add(SpaceBlock(16f))
         panel.page.show(blocks, opening)
+    }
+
+    /** The tiles at the top. The same ones stay, so what is in them can fill, wobble and sway. */
+    private fun addDeck(art: GlassArt, spec: PanelSpec, song: Song?, blocks: ArrayList<Block>) {
+        val liquids = spec.items.mapNotNull { item ->
+            when (item) {
+                "brightness" -> levels.getOrPut(item) {
+                    Level("sun", controls.brightness) { if (controls.canWrite()) controls.brightness = it else askToWrite() }
+                }.also { it.update(controls.brightness) }
+                "volume" -> levels.getOrPut(item) {
+                    Level("volume", controls.volume) { controls.volume = it }
+                }.also { it.update(controls.volume) }
+                else -> null
+            }
+        }
+        val top = deck ?: DeckBlock(
+            art, liquids, "music" in spec.items, { pressControl(it) }, { controls.openPage(it.id) }, { s, action -> pressMusic(s, action) }
+        ).also { deck = it }
+        val all = if ("controls" in spec.items) controls.list(buttonOrder(spec)) else emptyList()
+        top.update(all, song)
+        blocks.add(top)
+        if (all.size <= DeckBlock.FIRST) return
+        val rest = switches
+            ?: ControlsBlock(art, spec.columns, { pressControl(it) }, { controls.openPage(it.id) }, always = 0).also { switches = it }
+        rest.update(all.drop(DeckBlock.FIRST))
+        blocks.add(rest)
     }
 
     /** Your own first buttons, or else the theme's, and then all the others. */
@@ -1454,6 +1478,10 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     private fun addNotes(art: GlassArt, blocks: ArrayList<Block>) {
         val now = System.currentTimeMillis()
         val groups = NoteService.notes.groupBy { it.packageName }.values
+        if (groups.isNotEmpty()) {
+            val clear = if (NoteService.notes.any { it.isClearable }) "Clear" else null
+            blocks.add(SectionBlock(art, art.theme.panel.title, clear) { NoteService.dismissAll() })
+        }
         for ((i, group) in groups.withIndex()) {
             val name = group[0].packageName
             val app = apps.ofPackage(name)
@@ -1465,9 +1493,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
                 fillPanel()
             })
         }
-        if (NoteService.notes.any { it.isClearable }) {
-            blocks.add(ButtonsBlock(art, listOf("Clear all" to { NoteService.dismissAll() })))
-        } else if (NoteService.notes.isEmpty()) {
+        if (NoteService.notes.isEmpty()) {
             blocks.add(MessageBlock(art, "All caught up", "New notifications appear here.", emptyList()))
         }
     }
@@ -1547,8 +1573,11 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             }
             Controls.Answer.NEEDS_HELPER -> {
                 if (SwitchHelper.tooOldFor(c.id)) explainHelper(c)
-                else if (settings.getBoolean("toldAboutHelper", false)) controls.openPage(c.id) else explainHelper(c)
+                else if (!settings.getBoolean("toldAboutHelper", false)) explainHelper(c)
+                // Settings only opens when asked for.
+                else say("${Controls.NAMES[c.id] ?: c.label} needs the helper from your computer.", "Settings") { controls.openPage(c.id) }
             }
+            Controls.Answer.CHARGING -> say("Battery saver cannot turn on while the phone is charging.")
             Controls.Answer.NO_TORCH -> say("Droplet cannot reach this phone's torch.")
             Controls.Answer.CAMERA_BUSY -> say("The camera is in use, so the torch cannot turn on.")
             Controls.Answer.DO_NOT_DISTURB -> say("Do Not Disturb is on.", "Settings") { controls.openPage("sound") }
@@ -1568,13 +1597,18 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             (if (old) "The helper on this phone is from an older version and does not know $name yet."
             else "Android lets no app switch $name. The helper that a computer starts on your phone can do it.") +
                 "\nConnect the phone to your computer and double-click \"Set up switches\" from the newest droplet-setup. " +
-                "Until then this button opens the phone's own page.",
+                "Until then this button can only open the phone's own page.",
             buttons = listOf(Choice("Open the page") { controls.openPage(c.id) }, Choice("Close"))
         )
     }
 
     private fun explainRefusal(id: String) {
         val name = Controls.NAMES[id] ?: "this switch"
+        if (id in Controls.HELPED) {
+            val why = if (controls.helperGone) " The helper on your phone has stopped." else ""
+            say("$name did not switch.$why", "Settings") { controls.openPage(id) }
+            return
+        }
         when (controls.whyRefused(id)) {
             Controls.Block.AIRPLANE ->
                 say("Airplane mode is on, so only the phone's own page can switch Wi-Fi.", "Open") { controls.openPage(id) }
@@ -1604,7 +1638,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
         val rest = if (id == null) Choice("App info") { appPage() } else Choice("Open the page") { controls.openPage(id) }
         popup(
             "Setup with a computer",
-            "Location and battery saver need this once.\nMobile data, airplane mode, dark mode and NFC need it after every " +
+            "Location and battery saver need this once.\nMobile data, airplane mode, hotspot, dark mode and NFC need it after every " +
                 "restart of the phone. So do Wi-Fi and Bluetooth, if your phone blocks them.\nOn Windows, open the " +
                 "droplet-setup folder and double-click \"Set up switches\". It tells you what to do.",
             buttons = listOf(Choice("Close"), rest)
@@ -1707,7 +1741,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
                     panel
                 }
                 Side.BOTTOM -> {
-                    drawer.prepare("") { open(it, null) }
+                    drawer.prepare("") { open(it, drawer.tapped) }
                     drawer
                 }
                 Side.LEFT -> {
@@ -1764,6 +1798,10 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
             }
             MotionEvent.ACTION_MOVE -> {
                 renderer.light.move(x, y)
+                // While the phone is busy a whole swipe can arrive at once, so look at every point of it.
+                for (i in 0 until event.historySize) {
+                    touch.move(event.getHistoricalX(i) / unit, event.getHistoricalY(i) / unit, event.getHistoricalEventTime(i))
+                }
                 touch.move(x, y, event.eventTime)
             }
             MotionEvent.ACTION_UP -> touch.up(x, y, event.eventTime)
@@ -2359,7 +2397,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     private fun buttonsPage(fresh: Boolean = true) {
         val art = art ?: return
         val spec = art.theme.panel
-        val most = spec.columns * 2
+        val most = DeckBlock.FIRST
         val order = buttonOrder(spec).filter { it in controls.available }
         val first = settings.getString("buttons", null)?.split(',')?.filter { it in order } ?: order.take(most)
         fun save(list: List<String>) {
@@ -2372,7 +2410,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
                 when {
                     at >= 0 -> save(first - id)
                     first.size < most -> save(first + id)
-                    else -> say("The first two rows are full. Tap one with a number to take it out.")
+                    else -> say("The tiles are full. Tap one with a number to take it out.")
                 }
             }
         }
@@ -2692,7 +2730,7 @@ class HomeActivity : Activity(), GlassRenderer.Listener {
     }
 
     companion object {
-        private const val VERSION = "Droplet 0.10.4"
+        private const val VERSION = "Droplet 0.10.5"
         private const val COLUMNS = 4
 
         /** Tells the answer with a picture from the answers for widgets. */

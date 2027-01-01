@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.InputType
@@ -48,6 +49,10 @@ class Drawer(
     private var art: GlassArt? = null
     private var pick: (AppEntry) -> Unit = {}
 
+    /** Where on the screen the droplet is that was just tapped, in pixels. Null if an app was chosen with the keyboard. */
+    var tapped: Rect? = null
+        private set
+
     /** Called for a long press on an app, with the middle and the radius of its droplet on the screen in dp. */
     var onHold: (AppEntry, Float, Float, Float) -> Unit = { _, _, _, _ -> }
 
@@ -82,6 +87,7 @@ class Drawer(
             override fun afterTextChanged(s: Editable?) = filter(true)
         })
         search.setOnEditorActionListener { _, _, _ ->
+            tapped = null
             shown.firstOrNull()?.let { pick(it) }
             true
         }
@@ -174,7 +180,10 @@ class Drawer(
         val blocks = ArrayList<Block>()
         val some = shown
         for (row in 0 until list.rows) {
-            blocks.add(ShelfBlock(list, row, high, unit, { glass.shelfRow(row) }, { i -> pick(some[i]) }, { i, d, y ->
+            blocks.add(ShelfBlock(list, row, high, unit, { glass.shelfRow(row) }, { i ->
+                tapped = spotOf(row, i - row * list.columns, high)
+                pick(some[i])
+            }, { i, d, y ->
                 val at = view.spot(d.homeX, y - view.page.scroll)
                 onHold(some[i], at[0], at[1], d.radius)
             }))
@@ -188,6 +197,12 @@ class Drawer(
         }
         blocks.add(SpaceBlock(20f))
         view.page.show(blocks, fromTop)
+    }
+
+    private fun spotOf(row: Int, column: Int, high: Int): Rect? {
+        val d = glass.shelfRow(row)?.droplets?.getOrNull(column) ?: return null
+        val at = view.spot(d.homeX, row * high / unit + d.homeY - view.page.scroll)
+        return around(at[0], at[1], d.radius, unit)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -300,3 +315,8 @@ class Drawer(
     private fun keyboard() = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
     private fun px(dp: Int) = (dp * unit).toInt()
 }
+
+/** The square around a droplet, from dp to pixels. */
+fun around(x: Float, y: Float, radius: Float, unit: Float) = Rect(
+    ((x - radius) * unit).toInt(), ((y - radius) * unit).toInt(), ((x + radius) * unit).toInt(), ((y + radius) * unit).toInt()
+)

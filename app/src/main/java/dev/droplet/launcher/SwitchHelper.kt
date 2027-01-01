@@ -22,14 +22,21 @@ object SwitchHelper {
     private var waiting = false
     private var seen = Long.MIN_VALUE / 2
 
+    /** When the script last came for a request. */
+    private var came = Long.MIN_VALUE / 2
+
     /** The clock, in milliseconds. Tests replace it. */
     var now: () -> Long = { System.nanoTime() / 1_000_000 }
 
-    /** What the script on the phone can do. Version 1 knows Wi-Fi and Bluetooth only. */
+    /** What the script on the phone can do. Version 1 knows Wi-Fi and Bluetooth only, and version 2 all but the hotspot. */
     var version = 0
         private set
 
-    fun canDo(id: String) = ready && (version >= 2 || version == 1 && (id == "wifi" || id == "bluetooth"))
+    fun canDo(id: String) = ready && version >= when (id) {
+        "wifi", "bluetooth" -> 1
+        "hotspot" -> 3
+        else -> 2
+    }
 
     /** A script is there, but it is too old for this switch. */
     fun tooOldFor(id: String) = ready && !canDo(id)
@@ -37,16 +44,24 @@ object SwitchHelper {
     /** True while the script waits for a request, or is just carrying one out. */
     val ready: Boolean get() = synchronized(lock) { waiting || now() - seen < BUSY }
 
-    fun ask(word: String) = synchronized(lock) {
-        wishes.addLast(Wish(word, now()))
+    /** Returns the time of the request, for [missing]. */
+    fun ask(word: String): Long = synchronized(lock) {
+        val time = now()
+        wishes.addLast(Wish(word, time))
         lock.notifyAll()
+        time
     }
 
-    /** The script did not do what it was asked, so do not count on it until it shows up again. */
-    fun lost() = synchronized(lock) {
+    /**
+     * Nothing came of the request from this [time]. A script that came back for more since then has carried it out, so the
+     * phone had its own reasons. Otherwise the script is gone, and does not count until it shows up again.
+     */
+    fun missing(time: Long): Boolean = synchronized(lock) {
+        if (came > time) return false
         wishes.clear()
         waiting = false
         seen = Long.MIN_VALUE / 2
+        true
     }
 
     /** Waits for the next request, at most [most] milliseconds. Called by the script, never on the main thread. */
@@ -57,6 +72,7 @@ object SwitchHelper {
         lock.notifyAll()
         waiting = true
         seen = now()
+        came = seen
         val end = now() + most
         while (true) {
             if (mine != turn) return NONE
@@ -78,7 +94,7 @@ object SwitchHelper {
     const val NONE = "none"
     private const val PATIENCE = 10 * 60_000L
     private const val FRESH = 5_000L
-    private const val BUSY = 6_000L
+    private const val BUSY = 12_000L
 }
 
 /** The door for [SwitchHelper]. It opens only for a computer connected over USB debugging, not for other apps. */
